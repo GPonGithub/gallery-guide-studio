@@ -22,10 +22,11 @@ import {
   type TimelineBar,
   fadeInSeconds,
   fadeOutSeconds,
+  brightnessOf,
 } from './mediaFolder';
 import { areaNumber, zoneOfArea } from './projectionLayout';
 import type { SceneRef } from './mediaPlayback';
-import { syncVisuals } from './touchDesigner';
+import { markBrightnessOnly, syncVisuals } from './touchDesigner';
 
 /**
  * Images and video shown in the room diagram's projection areas — a preview
@@ -43,7 +44,7 @@ export type Shown = {
   name: string;
   /** Its path inside the media folder (the Media tab's column C) — what TouchDesigner opens. */
   path: string;
-  kind: 'image' | 'video' | 'text' | 'color' | 'character';
+  kind: 'image' | 'video' | 'text' | 'color' | 'character' | 'spotlight';
   /** The file itself (an object URL); empty for a text or colour, which have no file. */
   url: string;
   /** A text's words, a colour's hex colour, or an AI character's colour (empty = spectrum). */
@@ -58,13 +59,31 @@ export type Shown = {
   /** How long it fades in / out there, in seconds (0: no fade). */
   fadeIn?: number;
   fadeOut?: number;
+  /** How bright it shows, 0 (black) to 1 (as it is; unset too) — its bar's ☀ slider. */
+  brightness?: number;
 };
 
-/** The fades of a connection's bar on one area: the bars playing it now (`bars`), else any on that area. */
+/** The fades and brightness of a connection's bar on one area: the bars playing it now (`bars`), else any on that area. */
 const fadesOf = (link: MediaLink, area: number, bars?: TimelineBar[]) => {
   const bar = (bars ?? barsOf(link)).find((b) => areaOfTrack(b.track) === area);
-  return { fadeIn: fadeInSeconds(bar), fadeOut: fadeOutSeconds(bar) };
+  return { fadeIn: fadeInSeconds(bar), fadeOut: fadeOutSeconds(bar), brightness: brightnessOf(bar) };
 };
+
+/**
+ * A bar's ☀ slider moved: the file dims or brightens on that area straight away, here and in TouchDesigner
+ * (without starting a video again).
+ */
+export function setShownBrightness(assetId: string, area: number, brightness: number) {
+  let any = false;
+  showing = showing.map((s) => {
+    if (s.assetId !== assetId || s.area !== area || (s.brightness ?? 1) === brightness) return s;
+    any = true;
+    const next = { ...s, brightness };
+    markBrightnessOnly(next, s);
+    return next;
+  });
+  if (any) changed();
+}
 
 /** The placement of a connection's picture on one area (its bar there), if it was placed. */
 export const placeOf = (link: MediaLink, area: number) =>
@@ -168,6 +187,33 @@ export const useShowing = () =>
     () => NONE,
   );
 
+/**
+ * Scene 0, while the spotlight bridge is on (spotlight.ts): what the room shows instead of the open
+ * scene. Only the room drawing shows it — the open scene carries on underneath (null: no bridge).
+ */
+let bridgeShowing: Shown[] | null = null;
+const bridgeListeners = new Set<() => void>();
+export function setBridgeShowing(next: Shown[] | null) {
+  bridgeShowing = next;
+  bridgeListeners.forEach((l) => l());
+}
+
+/** What the room shows now: Scene 0 during the bridge, else the open scene (for the room drawing). */
+export const useRoomShowing = () => {
+  const bridge = useSyncExternalStore(
+    (listener) => {
+      bridgeListeners.add(listener);
+      return () => {
+        bridgeListeners.delete(listener);
+      };
+    },
+    () => bridgeShowing,
+    () => null,
+  );
+  const scene = useShowing();
+  return bridge ?? scene;
+};
+
 /** What's showing now (each area's entry), for code outside React. */
 export const currentShowing = () => showing;
 
@@ -207,7 +253,7 @@ export async function showVisual(media: PlannedMedia, ask = false): Promise<void
   const { asset, link, areas } = media;
   const kind = asset.kind;
   if (kind === 'sound') return;
-  if (kind === 'text' || kind === 'color' || kind === 'character') {
+  if (kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight') {
     // Made in the app: nothing to open — its words or colour are drawn as they are.
     put(
       media,

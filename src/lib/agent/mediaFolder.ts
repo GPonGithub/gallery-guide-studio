@@ -250,9 +250,19 @@ export async function loadLibrary(scene = currentMediaScene()): Promise<StoredLi
   }
 }
 
+const libraryListeners = new Set<(scene: string) => void>();
+/**
+ * Calls `listener` with the scene's key whenever a scene's library is saved — a folder chosen or refreshed,
+ * an item made — so TouchDesigner hears the new folder's name and list without the scene being reopened.
+ */
+export function onLibrarySaved(listener: (scene: string) => void) {
+  libraryListeners.add(listener);
+}
+
 export async function saveLibrary(library: StoredLibrary, scene = currentMediaScene()): Promise<void> {
   if (!scene) return;
   await run('media', 'readwrite', (s) => s.put(library, libraryKey(scene)));
+  libraryListeners.forEach((l) => l(scene));
 }
 
 /**
@@ -419,7 +429,16 @@ export type TimelineBar = {
   fadeIn?: boolean | number;
   /** Fades out (to black, or silence) as the bar ends — the same, for its right end. Read with fadeOutSeconds(). */
   fadeOut?: boolean | number;
+  /**
+   * How bright its picture or video shows on its area: 0 (black) to 100 (as it is). Unset: 100. Set with
+   * the ☀ button on the bar. Read it with brightnessOf().
+   */
+  brightness?: number;
 };
+
+/** A bar's brightness, 0 (black) to 1 (as it is). */
+export const brightnessOf = (bar: TimelineBar | undefined): number =>
+  bar?.brightness == null ? 1 : Math.max(0, Math.min(100, bar.brightness)) / 100;
 
 /** A bar's fade in or fade out, unless set otherwise. */
 export const FADE_SECONDS = 1;
@@ -600,6 +619,17 @@ export function updateMediaLinks(update: (links: MediaLink[]) => MediaLink[], la
     redoSteps.length = 0;
   }
   setLinks(next);
+}
+
+/**
+ * Adds connections the app makes itself (Scene 0's spotlight circle, see sceneZero.ts) — once the saved
+ * ones have been read, so they're added to them, never put in their place. Not an undo step.
+ */
+export async function addMediaLinks(more: MediaLink[]) {
+  if (more.length === 0) return;
+  const saved = await loadMediaLinks();
+  shared ??= saved;
+  setLinks([...shared, ...more]);
 }
 
 function setLinks(next: MediaLink[]) {

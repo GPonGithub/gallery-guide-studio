@@ -28,8 +28,10 @@ import { DEMO_SCENE_NAMES, sceneDemoActions } from '@/components/agent/sceneDemo
 import { LAYOUT_DEMO_ACTIONS } from '@/components/agent/layoutDemo';
 import { DEMO_SCENE, DEMO_STAGES, endMediaDemo, useMediaDemo } from '@/lib/agent/mediaDemo';
 import { forgetMarker, markerArrived, replayMarker, setMarkerProblem, useMarkerStage } from '@/lib/agent/markerPlay';
-import { send as sendToTD } from '@/lib/agent/touchDesigner';
+import { send as sendToTD, setSceneZeroOpen } from '@/lib/agent/touchDesigner';
 import { isPress, useMqttMessages } from '@/lib/agent/mqttEvents';
+import { BRIDGE_FADE_OUT, bridgeOn, toggleBridge } from '@/lib/agent/spotlight';
+import { ensureSceneZero, isSceneZero } from '@/lib/agent/sceneZero';
 import { playButtonSound } from '@/lib/agent/buttonSounds';
 import { dualSpeakers, judgeHeard, lastIgnored, markSpeechStart, personLabel, setSceneTextSource, usePersonTalking } from '@/lib/agent/dualMic';
 import { MEDIA_TOUR_STEPS, mediaTourActions } from '@/components/agent/mediaTour';
@@ -44,6 +46,7 @@ import {
   soundsFor,
   startLoop,
   playSound,
+  stopBridgeSounds,
   stopLoops,
   stopOtherSounds,
   stopSounds,
@@ -616,11 +619,13 @@ export default function AgentStudioPage() {
   // the same as clicking its 🎙️ button.
   const MIC_BUTTON = 'sb-02';
   // sb-03 (and W4-01's button 3) toggles the conversation: a press begins it, the same as clicking "Agent
-  // speaks first" (while that button is showing: no conversation yet, nothing under way); the next press
+  // speaks first" and turning the open mic on (while that button is showing: no conversation yet, nothing
+  // under way); the next press
   // stops it — the voice, the reply being written, the mic and the scene's media — and clears it, ready to
   // begin again. Each plays the scene's start or stop sound, if section 7 gives it one.
   const START_BUTTON = 'sb-03';
   const SCENE_SWITCH = 'w4-01';
+  const BRIDGE_DEVICE = 'w4-02';
   useMqttMessages((message) => {
     // (Runs on a later message, so everything it uses below is declared by then.)
     const soundProblem = (err: unknown) =>
@@ -629,6 +634,11 @@ export default function AgentStudioPage() {
       if (messages.length > 0 || busy) return stopConversation();
       if (!firstStage) return;
       openCall();
+      // The open mic comes on with it, so whatever is said after the agent's opening is sent by itself
+      // once the speaker stops talking (it stays deaf while the agent's voice plays).
+      recognitionRef.current?.stop();
+      setError(null);
+      setOpenMicOn(true);
       void playButtonSound('start').catch(soundProblem);
     };
     const stopConversation = () => {
@@ -653,6 +663,31 @@ export default function AgentStudioPage() {
     };
     if (isPress(message, START_BUTTON)) return begin();
     if (isPress(message, MIC_BUTTON)) return toggleOpenMic();
+    // W4-02 button 1: the spotlight bridge between scenes (spotlight.ts). The first press fades the room
+    // to black — the open scene's sounds and music with it — and once it's black stops the conversation,
+    // then Scene 0 comes up (the circle). The next press fades Scene 0 out and reveals the scene open by then.
+    if (isPress(message, BRIDGE_DEVICE) && message.topic === `/cca/r140/button/${BRIDGE_DEVICE}/1`) {
+      if (!bridgeOn()) {
+        stopSounds(undefined, BRIDGE_FADE_OUT);
+        musicRef.current?.stop(BRIDGE_FADE_OUT);
+      }
+      void toggleBridge(activeSheetId, () => {
+        if (messages.length > 0 || busy) {
+          turnIdRef.current++;
+          earlyTurnRef.current?.controller.abort();
+          earlyTurnRef.current = null;
+          setBusy(false);
+          recognitionRef.current?.stop();
+          setOpenMicOn(false);
+          restart();
+        } else {
+          stopAudio();
+          stopLoops();
+          stopSounds();
+        }
+      });
+      return;
+    }
     // W4-01: button 1 the previous scene from the sheet, button 2 the next (staying put at the first and
     // the last, as the scene buttons do; switchScene saves the open one first), button 3 "Agent speaks
     // first", button 4 the open mic on or off.
@@ -661,11 +696,13 @@ export default function AgentStudioPage() {
       if (button === '3') return begin();
       if (button === '4') return toggleOpenMic();
       const step = button === '1' ? -1 : button === '2' ? 1 : 0;
-      if (step === 0 || sheetSceneList.length === 0) return;
-      const at = sheetSceneList.findIndex((sc) => sc.id === saved?.projectId);
-      // A scene not from the sheet open: the first one, either way.
-      const to = at < 0 ? 0 : Math.max(0, Math.min(sheetSceneList.length - 1, at + step));
-      if (to !== at) void switchScene(sheetSceneList[to].id);
+      // Scene 0 (the spotlight bridge's) is stepped past: it comes up with W4-02 button 1 only.
+      const list = sheetSceneList.filter((sc) => !isSceneZero(sc.number));
+      if (step === 0 || list.length === 0) return;
+      const at = list.findIndex((sc) => sc.id === saved?.projectId);
+      // A scene not from the sheet open (or Scene 0): the first one, either way.
+      const to = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + step));
+      if (to !== at) void switchScene(list[to].id);
     }
   });
 
@@ -989,6 +1026,8 @@ export default function AgentStudioPage() {
   const mediaNumber = saved?.sceneSheet?.number ?? null;
   useEffect(() => {
     setOpenMediaScene(mediaSheetId && mediaNumber ? mediaSceneKey({ sheetId: mediaSheetId, number: mediaNumber }) : null);
+    // Scene 0 open (to edit the spotlight): what it shows reaches the room only through W4-02 button 1.
+    setSceneZeroOpen(isSceneZero(mediaNumber));
   }, [mediaSheetId, mediaNumber]);
 
   const activeSheetId = saved?.activeSheetId ?? null;
@@ -1001,6 +1040,12 @@ export default function AgentStudioPage() {
         // Archived scenes are put away: no number button (they're still in Scenes).
         .filter((p) => p.sheet?.sheetId === activeSheetId && !p.archived)
         .sort((a, b) => compareSceneNumbers(a.sheet!.number, b.sheet!.number));
+      // Every sheet has a Scene 0, the spotlight bridge's (sceneZero.ts): made the first time it's missing.
+      const sheetGid = all.find((p) => p.sheet?.sheetId === activeSheetId)?.sheet?.gid;
+      if (activeSheetId && sheetGid !== undefined && !stale && (await ensureSceneZero(activeSheetId, sheetGid).catch(() => false))) {
+        if (!stale) setSheetScenesVersion((v) => v + 1);
+        return;
+      }
       if (!stale) setSheetScenes(ofSheet);
     })();
     return () => {
@@ -1214,6 +1259,8 @@ export default function AgentStudioPage() {
     musicRef.current?.stop(0.3);
     stopLoops();
     stopSounds();
+    // Scene 0's too, if the spotlight bridge is playing them.
+    stopBridgeSounds(0.3);
   };
 
   // Interrupting the agent (the Interrupt button, Escape, talking over it with the open mic, or sending

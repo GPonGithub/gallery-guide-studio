@@ -12,12 +12,16 @@
  * or a text, a colour or an AI character made in the app (no file — see isMade).
  * An AI character is the animated orb that moves with the chatbot's voice (AiCharacterOrb).
  */
-export type MediaKind = 'image' | 'video' | 'sound' | 'text' | 'color' | 'character';
-/** Text, colour and AI character items are made in the app: no file, never found or lost by a folder refresh. */
-export const isMade = (kind: MediaKind) => kind === 'text' || kind === 'color' || kind === 'character';
+export type MediaKind = 'image' | 'video' | 'sound' | 'text' | 'color' | 'character' | 'spotlight';
+/**
+ * Text, colour, AI character and spotlight items are made in the app: no file, never found or lost by a
+ * folder refresh. The spotlight is Scene 0's soft white circle (spotlight.ts), there from the start.
+ */
+export const isMade = (kind: MediaKind) =>
+  kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight';
 /** Shows and stays as it is (a picture, a text, a colour, an AI character) — no playing, so no looping. */
 export const isStill = (kind: MediaKind | undefined) =>
-  kind === 'image' || kind === 'text' || kind === 'color' || kind === 'character';
+  kind === 'image' || kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight';
 export type MediaStatus = 'present' | 'missing';
 
 export type MediaAsset = {
@@ -46,6 +50,7 @@ const EXTENSIONS: Record<MediaKind, string[]> = {
   text: [],
   color: [],
   character: [],
+  spotlight: [],
 };
 
 /** What kind of media a file is, from its extension — null for anything else (documents, project files…). */
@@ -57,8 +62,8 @@ export function kindOf(fileName: string): MediaKind | null {
 }
 
 /** How the sheet shows each kind. */
-export const KIND_LABEL: Record<MediaKind, string> = { image: 'Image', video: 'Video', sound: 'Sound', text: 'Text', color: 'Colour', character: 'AI Character' };
-export const KIND_TAG: Record<MediaKind, string> = { image: 'IMG', video: 'VID', sound: 'SND', text: 'TXT', color: 'CLR', character: 'AIC' };
+export const KIND_LABEL: Record<MediaKind, string> = { image: 'Image', video: 'Video', sound: 'Sound', text: 'Text', color: 'Colour', character: 'AI Character', spotlight: 'Spotlight' };
+export const KIND_TAG: Record<MediaKind, string> = { image: 'IMG', video: 'VID', sound: 'SND', text: 'TXT', color: 'CLR', character: 'AIC', spotlight: 'SPT' };
 
 const idNumber = (id: string) => Number(/^M-(\d+)$/i.exec(id.trim())?.[1] ?? NaN);
 export const formatId = (n: number) => `M-${String(n).padStart(3, '0')}`;
@@ -66,10 +71,10 @@ const key = (path: string) => path.trim().toLowerCase();
 
 /**
  * The library after a refresh. A file already listed keeps its ID; a new one
- * gets the next number (numbers are never reused, even for missing files); a
- * listed file no longer in the folder is marked missing rather than dropped,
- * so rules that name it don't silently change meaning. A renamed or moved
- * file counts as a new one.
+ * gets the next number (above every number listed before). A listed file no
+ * longer in the folder is dropped (2026-11-16: the library shows only what's in
+ * the folder attached now — before, old folders' files lingered as "missing").
+ * A renamed or moved file counts as a new one. `missing`: how many were dropped.
  */
 export function mergeMedia(
   existing: MediaAsset[],
@@ -102,8 +107,7 @@ export function mergeMedia(
   for (const a of existing) {
     if (seen.has(key(a.path))) continue;
     seen.add(key(a.path));
-    if (a.status !== 'missing') missing++;
-    assets.push({ ...a, status: 'missing' });
+    missing++;
   }
   assets.push(...made);
   assets.sort((a, b) => idNumber(a.id) - idNumber(b.id) || a.path.localeCompare(b.path));

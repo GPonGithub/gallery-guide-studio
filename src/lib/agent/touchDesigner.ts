@@ -3,7 +3,14 @@
 import { characterColor, characterLook } from './characterLook';
 import { useSyncExternalStore } from 'react';
 import { isMade, type MediaAsset } from './media';
-import { currentMediaScene, loadLibrary, onMediaSceneChange, savedMediaFolder, type StoredLibrary } from './mediaFolder';
+import {
+  currentMediaScene,
+  loadLibrary,
+  onLibrarySaved,
+  onMediaSceneChange,
+  savedMediaFolder,
+  type StoredLibrary,
+} from './mediaFolder';
 import { areaUvMatrix } from './roomPlacement';
 import type { Shown } from './mediaShow';
 import { onVoiceReading } from './voiceLevel';
@@ -240,11 +247,19 @@ async function sendMediaList() {
     })),
   });
 }
-if (typeof window !== 'undefined')
-  onMediaSceneChange(() => {
-    if (isOpen()) void sendMediaList();
-    else void loadLibrary().then(async (library) => (folderName = await folderNameOf(library)));
+/** The open scene's folder name kept current, and TouchDesigner told its media list when connected. */
+const refreshFolder = () => {
+  if (isOpen()) void sendMediaList();
+  else void loadLibrary().then(async (library) => (folderName = await folderNameOf(library)));
+};
+if (typeof window !== 'undefined') {
+  onMediaSceneChange(refreshFolder);
+  // A folder chosen (or refreshed) for the open scene: until 2026-11-16 the old name - empty for a new
+  // scene - went on being sent until the scene was reopened, so TouchDesigner reported "file missing".
+  onLibrarySaved((scene) => {
+    if (scene === currentMediaScene()) refreshFolder();
   });
+}
 
 /** On connecting: hello, the projectors, the media list, a clean room, then what's on now (pictures, video, levels). */
 async function greet() {
@@ -288,6 +303,8 @@ export function showProjections(address?: string): Promise<void> {
 export function send(message: Record<string, unknown>): boolean {
   if (!isOpen()) return false;
   socket!.send(JSON.stringify(message));
+  // The room cleared (a scene opening, or connecting) while Scene 0 is up (the bridge): it goes straight back.
+  if (message.type === 'clear' && bridgeShown) showBridge();
   return true;
 }
 
@@ -308,11 +325,18 @@ export const visualMessage = (
   id: asset.id,
   // A text or colour has no file: its words or hex colour travel instead.
   ...(isMade(asset.kind) ? { value: asset.value ?? '' } : { path: asset.path }),
-  // An AI character: TouchDesigner shows this app's character page (a Web Render TOP).
+  // An AI character: TouchDesigner shows this app's character page (a Web Render TOP). The spotlight
+  // (Scene 0's circle) is a page of this app too, shown the same way.
   ...(asset.kind === 'character' && { url: characterUrl(asset.value ?? '') }),
-  kind: asset.kind,
+  ...(asset.kind === 'spotlight' && { url: spotlightUrl() }),
+  kind: asset.kind === 'spotlight' ? 'character' : asset.kind,
   loop,
 });
+
+/** The page TouchDesigner shows for the spotlight circle (SpotlightCircle). */
+export function spotlightUrl(): string {
+  return typeof window === 'undefined' ? '' : `${window.location.origin}/spotlight/show`;
+}
 
 /**
  * The page TouchDesigner shows for an AI character: the orb in its colour, which connects back to
@@ -345,17 +369,36 @@ onVoiceReading((r) => {
   });
 });
 
+/** An area's entry remade only for a new brightness (mediaShow's setShownBrightness): the one it replaced. */
+const brightnessOnly = new WeakMap<Shown, Shown>();
+export const markBrightnessOnly = (next: Shown, previous: Shown) => brightnessOnly.set(next, previous);
+
 /** Mirrors the room diagram into TouchDesigner (called by mediaShow on every change). */
-export function syncVisuals(showing: Shown[], quick = false) {
-  current = showing;
+export function syncVisuals(scene: Shown[], quick = false) {
+  current = scene;
   if (!isOpen()) return;
+  // The spotlight bridge has the room (spotlight.ts): what the open scene shows waits until it's over.
+  if (bridge || bridgeTimer || revealing) return;
+  // Scene 0 open (to edit the spotlight): it reaches the room only through W4-02 button 1, so the room
+  // stays as the button left it — dark — however it's edited.
+  const showing = sceneZeroOpen ? [] : scene;
   const now = new Map(showing.map((s) => [s.area, s]));
   for (const [area, s] of now) {
-    if (sent.get(area) === s) continue;
+    const before = sent.get(area);
+    if (before === s) continue;
+    const brightness = +(s.brightness ?? 1).toFixed(3);
+    // Only its brightness changed (its bar's ☀ slider): dimmed or brightened where it is, not started again.
+    if (before && brightnessOnly.get(s) === before) {
+      if ((before.brightness ?? 1) !== (s.brightness ?? 1)) send({ type: 'media', action: 'brightness', area, brightness });
+      sent.set(area, s);
+      continue;
+    }
+    // Its bar fades in: eased up from black (to its brightness) — coming back from the spotlight, at least that long.
+    const fade = quick ? 0 : Math.max(s.fadeIn ?? 0, revealFade);
     const message = {
       ...visualMessage(area, { id: s.assetId, path: s.path, kind: s.kind, value: s.value }, s.loop),
-      // Its bar fades in: eased up from black.
-      ...(s.fadeIn && !quick && { fade: s.fadeIn }),
+      ...(fade > 0 && { fade }),
+      brightness,
     };
     // Placed on the room drawing: the area shows its slice of the whole picture (see roomPlacement.ts).
     send(withFolder(s.place ? { ...message, uv: areaUvMatrix(area, s.place) } : message));
@@ -368,6 +411,90 @@ export function syncVisuals(showing: Shown[], quick = false) {
     send({ type: 'media', action: 'hide', area, ...(fade && { fade }) });
     sent.delete(area);
   }
+}
+
+// --- the spotlight bridge (spotlight.ts) -------------------------------------------
+
+/** One area of Scene 0 while the bridge is on: the message that puts its item up. */
+type BridgeArea = { area: number; message: Record<string, unknown> };
+/** Scene 0 while the bridge is on (null: off). */
+let bridge: { areas: BridgeArea[] } | null = null;
+/** Whether Scene 0 is up in TouchDesigner yet (it waits for the room to fade to black first). */
+let bridgeShown = false;
+/** Coming back from it: Scene 0 fading out, the open scene not up yet. */
+let revealing = false;
+/** While the scene comes back: how long each area takes to fade up. */
+let revealFade = 0;
+let bridgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showBridge(fade = 0) {
+  if (!bridge) return;
+  bridgeShown = true;
+  for (const a of bridge.areas) send(fade > 0 ? { ...a.message, fade } : a.message);
+}
+
+/**
+ * The room fades to black (everything showing, over `fadeOut` s); then `onDark` runs and Scene 0 comes
+ * up on its areas (over `fadeIn` s). Until it's off, the open scene's pictures and video wait (syncVisuals
+ * keeps the latest), and a room cleared meanwhile (a scene opening) gets Scene 0 back straight away.
+ */
+export function tdBridgeOn(areas: BridgeArea[], fadeOut: number, fadeIn: number, onDark?: () => void) {
+  if (bridgeTimer) clearTimeout(bridgeTimer);
+  revealing = false;
+  revealFade = 0;
+  bridge = { areas };
+  bridgeShown = false;
+  for (const area of sent.keys()) send({ type: 'media', action: 'hide', area, ...(fadeOut > 0 && { fade: fadeOut }) });
+  sent.clear();
+  bridgeTimer = setTimeout(() => {
+    bridgeTimer = null;
+    onDark?.();
+    showBridge(fadeIn);
+  }, fadeOut * 1000);
+}
+
+/**
+ * Scene 0 edited while the bridge is on (the circle moved, resized, put on other areas): the room follows
+ * straight away — areas it left go dark, changed ones show their new item or slice, the rest stay as
+ * they are (no fade, no video starting over).
+ */
+export function tdBridgeUpdate(areas: BridgeArea[]) {
+  if (!bridge) return;
+  const was = new Map(bridge.areas.map((a) => [a.area, JSON.stringify(a.message)]));
+  bridge = { areas };
+  if (!bridgeShown) return;
+  for (const area of was.keys()) if (!areas.some((a) => a.area === area)) send({ type: 'media', action: 'hide', area });
+  for (const a of areas) if (was.get(a.area) !== JSON.stringify(a.message)) send(a.message);
+}
+
+/** Whether the open scene is Scene 0 (sceneZero.ts): what it shows stays out of the room. */
+let sceneZeroOpen = false;
+export function setSceneZeroOpen(open: boolean) {
+  if (open === sceneZeroOpen) return;
+  sceneZeroOpen = open;
+  syncVisuals(current);
+}
+
+/**
+ * Scene 0 fades out (over `fadeOut` s), then the room comes up on what the scene open now shows (each
+ * area over `fadeIn` s, or its bar's own fade in if longer). `onBack` runs just before.
+ */
+export function tdBridgeOff(fadeOut: number, fadeIn: number, onBack?: () => void) {
+  if (!bridge && !bridgeTimer) return;
+  if (bridgeTimer) clearTimeout(bridgeTimer);
+  const areas = bridgeShown && bridge ? bridge.areas : [];
+  bridge = null;
+  bridgeShown = false;
+  revealing = true;
+  for (const a of areas) send({ type: 'media', action: 'hide', area: a.area, ...(fadeOut > 0 && { fade: fadeOut }) });
+  bridgeTimer = setTimeout(() => {
+    bridgeTimer = null;
+    revealing = false;
+    onBack?.();
+    revealFade = fadeIn;
+    syncVisuals(current);
+    revealFade = 0;
+  }, fadeOut * 1000);
 }
 
 // --- sounds -----------------------------------------------------------------
@@ -385,12 +512,17 @@ export function tdSound(
   pan: number[] = [0.5, 0.5, 0.5, 0.5],
   /** Eased in from silence (play) or out to it, then stopped (stop), over this many seconds. */
   fade = 0,
+  /** Another scene's media folder (Scene 0's, for the spotlight bridge); none: the open scene's. */
+  folder?: string,
 ) {
   if (tdSettings().sounds === 'computer') return;
   const fading = fade > 0 ? { fade } : {};
+  const message = { type: 'sound', action, id: asset.id, path: asset.path, loop, volume, pan, ...fading };
   send(
     action === 'play'
-      ? withFolder({ type: 'sound', action, id: asset.id, path: asset.path, loop, volume, pan, ...fading })
+      ? folder !== undefined
+        ? { ...message, ...(folder && { folder, team: teamLabel(currentTeam()) }) }
+        : withFolder(message)
       : { type: 'sound', action, id: asset.id, ...fading },
   );
 }

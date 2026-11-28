@@ -85,8 +85,19 @@ if (typeof window !== 'undefined')
     push();
   });
 
+/**
+ * The spotlight bridge on (spotlight.ts): the label comes off the wall with everything else, and goes
+ * back up (as it is by then) when the room comes back.
+ */
+let held = false;
+export function holdSceneLabel(hold: boolean) {
+  held = hold;
+  sentKey = '';
+  push();
+}
+
 function push() {
-  if (!isOn()) {
+  if (!isOn() || held) {
     if (sentKey !== 'hidden' && send({ type: 'label', action: 'hide', area: LABEL_AREA })) sentKey = 'hidden';
     return;
   }

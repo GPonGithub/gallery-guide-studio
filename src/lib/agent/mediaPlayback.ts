@@ -14,6 +14,8 @@ import {
   panAt,
   panOf,
   pathOf,
+  soundPan,
+  soundPath,
   speakerGains,
   stereoGains,
   type Pan,
@@ -88,8 +90,27 @@ const soundVolume = () => Math.max(0, Math.min(1, levels.volume / 10)) * (ducked
 export const MAX_SOUND_VOLUME = 4;
 export const clampSoundVolume = (v: number | undefined) =>
   Math.max(0, Math.min(MAX_SOUND_VOLUME, Number.isFinite(v) ? (v as number) : 1));
+
+/**
+ * A sound from a scene other than the open one: Scene 0's, playing for the spotlight bridge
+ * (spotlight.ts). It's read from that scene's media folder, placed in the room as that scene places it,
+ * and goes through everything the open scene's sounds do — its bar's volume slider and loop button,
+ * Spatialized Audio, the Sounds level and dip, master volume and Sound on/off, the limiter and
+ * TouchDesigner. A scene opening or the conversation stopping doesn't stop it (the bridge does, or Stop
+ * all sound).
+ */
+export type BridgeSource = {
+  /** Its scene's media key (sheet#number). */
+  scene: string;
+  sheetId: string;
+  number: string;
+  /** Its media folder's name, for TouchDesigner. */
+  folder: string;
+};
 type Own = {
   assetId: string;
+  /** Scene 0's sound, playing for the spotlight bridge (see BridgeSource). */
+  bridge?: boolean;
   volume: number;
   pan: Pan;
   /** Its recorded movement, if it has one: the position follows it as the file plays. */
@@ -523,13 +544,14 @@ function rampAll(ms: number) {
 }
 
 /** A sound starting: at the level it should be now, and following every change from here on. */
-function follow(audio: HTMLAudioElement, assetId: string, volume: number, fade = 0) {
-  const path = pathOf(assetId);
+function follow(audio: HTMLAudioElement, assetId: string, volume: number, fade = 0, from?: BridgeSource) {
+  const path = from ? soundPath(from.sheetId, from.number, assetId) : pathOf(assetId);
   sentPan.delete(assetId);
   owns.set(audio, {
     assetId,
+    ...(from && { bridge: true }),
     volume: clampSoundVolume(volume),
-    pan: path ? panAt(path, 0) : panOf(assetId),
+    pan: path ? panAt(path, 0) : from ? soundPan(from.sheetId, from.number, assetId) : panOf(assetId),
     path,
     fade: fade > 0 ? 0 : 1,
   });
@@ -568,7 +590,7 @@ export function duckSounds(talking: boolean) {
 }
 
 // "Throughout the scene" sounds: loop for the whole call.
-const loops = new Set<{ audio: HTMLAudioElement; stop: () => void }>();
+const loops = new Set<{ audio: HTMLAudioElement; stop: () => void; bridge?: boolean }>();
 
 /**
  * Starts a sound looping until stopSounds/stopLoops — for "throughout the
@@ -580,8 +602,10 @@ export async function startLoop(
   ask = false,
   /** Its bar fades in: eased up from silence over this many seconds. */
   fade = 0,
+  /** Scene 0's, for the spotlight bridge (none: the open scene's). */
+  from?: BridgeSource,
 ): Promise<void> {
-  const folder = await savedMediaFolder();
+  const folder = await savedMediaFolder(from?.scene);
   if (!folder) throw new Error('No media folder has been chosen.');
   if (!(await allowed(folder, ask))) {
     throw new Error('The browser needs permission to read the media folder — open the Media Library and click Allow.');
@@ -589,9 +613,10 @@ export async function startLoop(
   const url = URL.createObjectURL(await openMediaFile(folder, asset.path));
   const audio = new Audio(url);
   audio.loop = true;
-  follow(audio, asset.id, volume, fade);
+  follow(audio, asset.id, volume, fade, from);
   const loop = {
     audio,
+    bridge: !!from,
     stop: (out = 0) => {
       if (!loops.has(loop)) return;
       loops.delete(loop);
@@ -606,13 +631,13 @@ export async function startLoop(
       });
     },
   };
-  const entry: Playing = { assetId: asset.id, stop: loop.stop };
+  const entry: Playing = { assetId: asset.id, stop: loop.stop, bridge: !!from };
   // Its loop button turned off while it plays: it finishes this time through.
   audio.onended = () => loop.stop();
   loops.add(loop);
   playing.add(entry);
   changed();
-  tdSound('play', asset, true, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade);
+  tdSound('play', asset, true, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
   try {
     await audio.play();
   } catch (err) {
@@ -623,7 +648,12 @@ export async function startLoop(
 
 /** Stops every "throughout the scene" sound (the call ended, restarted, or the scene changed). */
 export function stopLoops() {
-  for (const loop of [...loops]) loop.stop();
+  for (const loop of [...loops]) if (!loop.bridge) loop.stop();
+}
+
+/** Stops Scene 0's sounds (the spotlight bridge's), eased out over `fade` seconds. */
+export function stopBridgeSounds(fade = 0) {
+  for (const p of [...playing]) if (p.bridge) p.stop(fade);
 }
 
 /** Longest the voice ever waits for a sound (a long file must never stall the conversation). */
@@ -631,7 +661,12 @@ const LONGEST_WAIT = 15_000;
 
 // The sounds playing now (from a conversation or Try it), so any of them can be stopped,
 // and the Media Library can show which are playing.
-type Playing = { assetId: string; stop: (fade?: number) => void };
+type Playing = {
+  assetId: string;
+  stop: (fade?: number) => void;
+  /** Scene 0's, for the spotlight bridge: a scene opening or the conversation stopping leaves it playing. */
+  bridge?: boolean;
+};
 const playing = new Set<Playing>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());
@@ -652,7 +687,7 @@ export const oneOffSoundPlaying = () => [...playing].some((p) => asked.has(p.ass
 
 /** Stops every sound someone asked for (the music), eased out over `fade` seconds; the scene's own sounds play on. Says whether any was playing. */
 export function stopOneOffSounds(fade = 0): boolean {
-  const songs = [...playing].filter((p) => asked.has(p.assetId));
+  const songs = [...playing].filter((p) => asked.has(p.assetId) && !p.bridge);
   for (const p of songs) p.stop(fade);
   return songs.length > 0;
 }
@@ -685,7 +720,8 @@ export const useSoundPlaying = (assetId: string) =>
  * to silence over this many seconds first (its bar's fade out).
  */
 export function stopSounds(assetId?: string, fade = 0) {
-  for (const p of [...playing]) if (!assetId || p.assetId === assetId) p.stop(fade);
+  // Every sound: the open scene's (Scene 0's, playing for the spotlight bridge, has stopBridgeSounds).
+  for (const p of [...playing]) if (assetId ? p.assetId === assetId : !p.bridge) p.stop(fade);
 }
 
 /**
@@ -694,7 +730,7 @@ export function stopSounds(assetId?: string, fade = 0) {
  * over `fade` seconds first. Says whether anything was playing.
  */
 export function stopOtherSounds(exceptAssetId: string | undefined, fade = 0): boolean {
-  const others = [...playing].filter((p) => p.assetId !== exceptAssetId);
+  const others = [...playing].filter((p) => p.assetId !== exceptAssetId && !p.bridge);
   for (const p of others) p.stop(fade);
   return others.length > 0;
 }
@@ -708,7 +744,7 @@ const TURN_MS = 800;
 export function turnOtherSounds(exceptAssetId: string | undefined, share: number) {
   const turned = new Map<string, number>();
   for (const [audio, own] of owns) {
-    if (own.assetId === exceptAssetId) continue;
+    if (own.assetId === exceptAssetId || own.bridge) continue;
     own.volume = clampSoundVolume(soundVolumeOf(own.assetId) * Math.max(0, share));
     boost(audio);
     turned.set(own.assetId, own.volume);
@@ -735,8 +771,10 @@ export async function playSound(
    * here — TouchDesigner, which plays the file itself, isn't asked to.
    */
   reverse = false,
+  /** Scene 0's, for the spotlight bridge (none: the open scene's). */
+  from?: BridgeSource,
 ): Promise<'ended' | 'stopped' | 'waited'> {
-  const folder = await savedMediaFolder();
+  const folder = await savedMediaFolder(from?.scene);
   if (!folder) throw new Error('No media folder has been chosen.');
   if (!(await allowed(folder, ask))) {
     throw new Error('The browser needs permission to read the media folder — open the Media Library and click Allow.');
@@ -744,7 +782,7 @@ export async function playSound(
   const file = await openMediaFile(folder, asset.path);
   const url = URL.createObjectURL(reverse ? await reversedSound(file) : file);
   const audio = new Audio(url);
-  follow(audio, asset.id, volume, fade);
+  follow(audio, asset.id, volume, fade, from);
   if (reverse) audio.muted = false;
   return new Promise((resolve, reject) => {
     let over = false;
@@ -762,6 +800,7 @@ export async function playSound(
     };
     const entry: Playing = {
       assetId: asset.id,
+      bridge: !!from,
       stop: (out = 0) => {
         if (over) return;
         if (!reverse) tdSound('stop', asset, false, 1, undefined, out);
@@ -784,7 +823,7 @@ export async function playSound(
     playing.add(entry);
     changed();
     if (!reverse)
-      tdSound('play', asset, false, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade);
+      tdSound('play', asset, false, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
     audio.play().catch((err: unknown) => finish(err ?? new Error('couldn’t start')));
   });
 }

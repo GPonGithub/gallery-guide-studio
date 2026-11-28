@@ -7,6 +7,7 @@ import { SpatialAudioPanel } from './SpatialAudioPanel';
 import { useSpatialPick } from '@/lib/agent/spatialAudio';
 import { DEMO_SCENE, DEMO_SHEET_ID, mediaFolderChanged, useMediaDemo, useMediaFolderRevision } from '@/lib/agent/mediaDemo';
 import { MqttPanel } from './MqttPanel';
+import { SpotlightCircle } from './SpotlightCircle';
 import { DualMicPanel } from './DualMicPanel';
 import { ProjectorsPanel } from './ProjectorsPanel';
 import { TouchDesignerPanel } from './TouchDesignerPanel';
@@ -70,6 +71,7 @@ import {
   useActionReadings,
   isConnected,
   isMarker,
+  isVoice,
   actionText,
   MARKER_ACTION,
   MARKER_LABEL,
@@ -85,6 +87,7 @@ import {
 import type { SheetScene } from '@/lib/agent/sheetScenes';
 import type { SheetSource } from '@/lib/agent/projectStore';
 import { DropdownArrow } from './DropdownArrow';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 /**
  * Adding Immersive Media Process: the media folder (choose it, refresh the
@@ -475,6 +478,13 @@ export function ImmersiveMedia({
       };
       await saveLibrary(next, mediaKey);
       setLibrary(next);
+      // This scene's connections to files no longer in the folder go too (with their timeline bars):
+      // the library and timeline hold only what's in the folder attached now (2026-11-16).
+      const kept = new Set(next.assets.map((a) => a.id));
+      const stale = (l: MediaLink) =>
+        l.sheetId === sceneSheet.sheetId && l.sceneNumber === sceneSheet.number && !kept.has(l.assetId) && !isVoice(l);
+      const dropped = links.filter(stale).length;
+      if (dropped > 0) updateMediaLinks((all) => all.filter((l) => !stale(l)), `Refresh media: remove ${dropped} old connection${dropped === 1 ? '' : 's'}`);
       if (sheetConnected && !sheetNote) {
         const write = await mediaRequest({
           scriptUrl,
@@ -490,7 +500,7 @@ export function ImmersiveMedia({
       const changes = [
         merged.added && `${merged.added} new`,
         merged.returned && `${merged.returned} back`,
-        merged.missing && `${merged.missing} now missing`,
+        merged.missing && `${merged.missing} no longer in the folder, removed from the list`,
       ].filter(Boolean);
       const summary = `✓ ${present} file${present === 1 ? '' : 's'} in “${f.name}”${changes.length ? ` (${changes.join(', ')})` : ''}.`;
       if (sheetNote)
@@ -520,7 +530,39 @@ export function ImmersiveMedia({
     if (!folder) return;
     const ok = await allowed(folder, true).catch(() => false);
     setReadable(ok);
-    if (ok && !library?.assets.length) await refresh(false);
+    // Only a scene never listed yet: an emptied library stays empty until Refresh Media.
+    if (ok && !library) await refresh(false);
+  };
+
+  // Empty Media Library (after the are-you-sure): this scene's list, its connections and their timeline
+  // bars, and its rows on the sheet's Media tab go. The folder stays attached and its files are untouched.
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const emptyLibrary = async () => {
+    setConfirmEmpty(false);
+    if (!mediaKey || !sceneSheet) return;
+    const count = library?.assets.length ?? 0;
+    (library?.assets ?? []).forEach((a) => hideVisual(a.id));
+    // The Voice row's bars stay: they aren't media from the library.
+    const mine = (l: MediaLink) => l.sheetId === sceneSheet.sheetId && l.sceneNumber === sceneSheet.number && !isVoice(l);
+    if (links.some(mine)) updateMediaLinks((all) => all.filter((l) => !mine(l)), `Empty scene ${sceneSheet.number}’s media library`);
+    const next: StoredLibrary = { folderName: library?.folderName ?? folder?.name ?? '', assets: [], refreshedAt: Date.now() };
+    await saveLibrary(next, mediaKey);
+    setLibrary(next);
+    let sheetNote = '';
+    if (sheetConnected) {
+      const write = await mediaRequest({
+        scriptUrl,
+        spreadsheetId: sheet!.sheetId,
+        action: 'write',
+        scene: sceneSheet.number,
+        rows: [],
+      }).catch(() => ({ ok: false, error: 'The sheet couldn’t be reached.' }));
+      if (!write.ok) sheetNote = ` Not cleared on the sheet: ${write.error ?? 'the sheet couldn’t be written.'}`;
+    }
+    setNote({
+      text: `Scene ${sceneSheet.number}’s media library emptied (${count} item${count === 1 ? '' : 's'}). The files on this computer weren’t touched — click Refresh Media to list the folder again.${sheetNote}`,
+      problem: !!sheetNote,
+    });
   };
 
   const assets = library?.assets ?? [];
@@ -620,6 +662,20 @@ export function ImmersiveMedia({
                   Allow
                 </button>
               </div>
+            )}
+            <div className="flex justify-end">
+              <button onClick={() => setConfirmEmpty(true)} disabled={busy} className={buttonGhost}>
+                Empty Media Library
+              </button>
+            </div>
+            {confirmEmpty && (
+              <ConfirmDialog
+                title="Delete the media library?"
+                message={`Are you sure you want to delete scene ${sceneSheet?.number ?? ''}’s media library? All ${assets.length} item${assets.length === 1 ? '' : 's'}, their connections to actions and their timeline bars will be removed from this scene${sheetConnected ? ', and its rows from the sheet’s Media tab' : ''}. The files in “${folder.name}” on this computer stay. Refresh Media lists them again, with new connections to make.`}
+                confirmLabel="Delete Media Library"
+                onConfirm={() => void emptyLibrary()}
+                onCancel={() => setConfirmEmpty(false)}
+              />
             )}
             <MakeItem onAdd={addMade} />
             <MediaList
@@ -989,7 +1045,15 @@ function MediaList({
               {isMade(a.kind) ? (
                 <MadeThumbnail asset={a} />
               ) : (
-                <Thumbnail asset={a} folder={folder} show={show && a.status === 'present'} root={list} onPlay={onPlay} />
+                // Keyed by its file and folder: a new folder or path starts it afresh (a failed preview didn't clear).
+                <Thumbnail
+                  key={`${folder.name}/${a.path}`}
+                  asset={a}
+                  folder={folder}
+                  show={show && a.status === 'present'}
+                  root={list}
+                  onPlay={onPlay}
+                />
               )}
               {/* On its right: a green tick if it's used in the open scene (on its timeline or connected to an
                   action), a red cross if not (2026-11-18). */}
@@ -1117,7 +1181,14 @@ function playsText(l: MediaLink, asset: MediaAsset): string {
  */
 function Connections({ asset, connect }: { asset: MediaAsset; connect: Connect }) {
   const [open, setOpen] = useState<Set<string>>(() => (typeof window === 'undefined' ? new Set() : loadOpen()));
-  const mine = connect.links.filter((l) => l.assetId === asset.id);
+  // Only this scene's: each scene has its own library, so another scene's M-005 is another file.
+  const mine = connect.links.filter(
+    (l) =>
+      l.assetId === asset.id &&
+      !!connect.scene &&
+      l.sheetId === connect.scene.sheetId &&
+      l.sceneNumber === connect.scene.number,
+  );
   if (mine.length === 0) return null;
   const current = connect.actions && 'list' in connect.actions ? connect.actions.list : null;
   const toggle = (l: MediaLink) => {
@@ -1785,6 +1856,14 @@ function InScene({ used }: { used: boolean }) {
 
 /** A text or colour item's thumbnail: the words, white on black, or the colour itself — as the room shows it. */
 function MadeThumbnail({ asset }: { asset: MediaAsset }) {
+  if (asset.kind === 'spotlight') {
+    // Scene 0's spotlight circle, live (slowly breathing), as the room shows it.
+    return (
+      <span className="block aspect-video w-[176px] shrink-0 overflow-hidden border border-ink bg-black">
+        <SpotlightCircle />
+      </span>
+    );
+  }
   if (asset.kind === 'character') {
     // The character itself, live: it moves whenever the chatbot speaks. A phone sits on a checkerboard,
     // which shows where it's see-through.

@@ -12,9 +12,10 @@ import {
   type ZoneId,
 } from '@/lib/agent/projectionLayout';
 import { setZone, useZone } from '@/lib/agent/zones';
-import { dropUnbacked, hideArea, useShowing, type Shown } from '@/lib/agent/mediaShow';
+import { dropUnbacked, hideArea, useRoomShowing, type Shown } from '@/lib/agent/mediaShow';
 import type { MediaAsset } from '@/lib/agent/media';
 import AiCharacter from './AiCharacter';
+import { SpotlightCircle } from './SpotlightCircle';
 import {
   allowed,
   areaOfTrack,
@@ -419,6 +420,7 @@ function PlacedPicture({
           <AiCharacter value={value} />
         </div>
       );
+    else if (kind === 'spotlight') html = <SpotlightCircle />;
     else if (kind === 'text') html = <div style={{ ...textStyle(place.w, place.h), background: '#000' }}>{value}</div>;
     // eslint-disable-next-line @next/next/no-img-element -- a local object URL, drawn in perspective
     else if (kind === 'image' && url) html = <img src={url} alt="" style={{ ...fill, objectFit: 'fill' }} />;
@@ -459,6 +461,12 @@ function PlacedPicture({
         <div style={{ width: '100%', height: '100%', background: '#000' }}>
           <AiCharacter value={value} />
         </div>
+      </foreignObject>
+    );
+  else if (kind === 'spotlight')
+    body = (
+      <foreignObject {...at}>
+        <SpotlightCircle />
       </foreignObject>
     );
   else if (kind === 'text')
@@ -545,7 +553,8 @@ function ProjectionDiagram({
       const now = was?.zone === zone ? was.view : full;
       return { zone, view: typeof next === 'function' ? next(now) : next };
     });
-  const showing = useShowing();
+  // During the spotlight bridge, the room shows Scene 0 (spotlight.ts), and so does the drawing.
+  const showing = useRoomShowing();
   const links = useMediaLinks();
   const placing = usePlacing();
   const marker = useMarkerStage();
@@ -887,6 +896,14 @@ function ProjectionDiagram({
             <PlacedShown key={`${g.shown.assetId}-${i}`} shown={g.shown} mask={`url(#placed-group-${i})`} />
           ),
         )}
+        {/* Each area's brightness (its bar's ☀): black over it, as TouchDesigner dims it. */}
+        {zoneShapes.map((s) => {
+          const shown = showing.find((m) => m.area === s.area);
+          const dim = 1 - (shown?.brightness ?? 1);
+          return dim > 0 ? (
+            <path key={`dim-${s.area}`} d={clipOf(s)} fillRule="evenodd" fill="#000" opacity={dim} style={{ pointerEvents: 'none' }} />
+          ) : null;
+        })}
         {group && place && placed && (
           <g>
             {/* The whole picture, faint — then at full strength inside each area it's on. */}
@@ -1095,6 +1112,16 @@ function AreaMedia({ shape, shown }: { shape: ProjectionShape; shown: Shown }) {
     );
   }
   // An AI character: the orb (or the phone, black around it as in the room) on black, moving with the chatbot's voice.
+  if (shown.kind === 'spotlight') {
+    return (
+      <g>
+        {title}
+        <foreignObject {...box} clipPath={clip}>
+          <SpotlightCircle />
+        </foreignObject>
+      </g>
+    );
+  }
   if (shown.kind === 'character') {
     return (
       <g>

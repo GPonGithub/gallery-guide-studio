@@ -22,7 +22,7 @@ import {
 import { useMediaFolderRevision } from '@/lib/agent/mediaDemo';
 import { SceneCopy } from './SceneCopy';
 import { clampSoundVolume, MAX_SOUND_VOLUME, setSoundLoop, setSoundVolume, stopSounds } from '@/lib/agent/mediaPlayback';
-import { hideVisualExcept } from '@/lib/agent/mediaShow';
+import { hideVisualExcept, setShownBrightness } from '@/lib/agent/mediaShow';
 import { ALL_AREAS, areaName, areaNumber, ZONES, zoneById, zoneOfArea, type ZoneId } from '@/lib/agent/projectionLayout';
 import { setZone, toggleZoneOpen, useZone, useZonesOpen } from '@/lib/agent/zones';
 import { setHighlightedArea } from '@/lib/agent/areaHighlight';
@@ -32,6 +32,7 @@ import { audible, checkVideoSound, useVideoSoundResults } from '@/lib/agent/vide
 import {
   areaOfTrack,
   barsOf,
+  brightnessOf,
   FADE_SECONDS,
   MAX_FADE_SECONDS,
   fadeInSeconds,
@@ -575,6 +576,19 @@ export function MediaTimeline({
     const copy = mode === 'move' && e.altKey && bar.track !== VOICE_TRACK;
     setDrag({ key: barKey(l, i), index: i, mode, copy, x: e.clientX, y: e.clientY, start, now: start });
   };
+  /**
+   * The bars that stretch with bar `i`: itself, and — a picture placed on the room drawing — its bars on
+   * the other areas (same stages, same placement), which move along with it (see letGo).
+   */
+  const stretchedTogether = (l: MediaLink, i: number): number[] => {
+    const bars = barsOf(l);
+    const original = bars[i];
+    if (!original?.place) return [i];
+    const place = JSON.stringify(original.place);
+    return bars.flatMap((b, n) =>
+      n === i || (b.place && b.from === original.from && b.to === original.to && JSON.stringify(b.place) === place) ? [n] : [],
+    );
+  };
   const follow = (e: React.PointerEvent, l: MediaLink, i: number) => {
     if (!drag || drag.key !== barKey(l, i)) return;
     const box = tracksBox.current?.getBoundingClientRect();
@@ -595,10 +609,23 @@ export function MediaTimeline({
       // Its zone folded shut: it keeps its track (it only moves along the stages).
       if (pos >= 0) track = group[Math.min(group.length - 1, Math.max(0, pos + rowsMoved))];
       now = { track, from, to: from + length };
-    } else if (drag.mode === 'from') {
-      now = { ...start, from: Math.min(start.to, Math.max(0, start.from + columns)) };
     } else {
-      now = { ...start, to: Math.max(start.from, Math.min(count - 1, start.to + columns)) };
+      // Stretching stops at the next bar on the same track: a bar is never stretched over another.
+      // (A placed picture's bars on other areas stretch along with it, so their tracks count too.)
+      const together = stretchedTogether(l, i);
+      const tracks = new Set(together.map((n) => barsOf(l)[n].track));
+      const others = mine.flatMap((x) =>
+        barsOf(x).flatMap((b, n) =>
+          tracks.has(b.track) && !(sameLink(x, l) && together.includes(n)) ? [span(b)] : [],
+        ),
+      );
+      if (drag.mode === 'from') {
+        const floor = Math.max(0, ...others.filter((o) => o.to < start.from).map((o) => o.to + 1));
+        now = { ...start, from: Math.min(start.to, Math.max(floor, start.from + columns)) };
+      } else {
+        const ceiling = Math.min(count - 1, ...others.filter((o) => o.from > start.to).map((o) => o.from - 1));
+        now = { ...start, to: Math.max(start.from, Math.min(ceiling, start.to + columns)) };
+      }
     }
     if (now.track !== drag.now.track || now.from !== drag.now.from || now.to !== drag.now.to) setDrag({ ...drag, now });
   };
@@ -781,6 +808,32 @@ export function MediaTimeline({
       document.removeEventListener('keydown', esc);
     };
   }, [picking]);
+  // A picture/video bar's ☀: its brightness slider, under (or over) the bar.
+  const [brightening, setBrightening] = useState<string | null>(null);
+  useEffect(() => {
+    if (!brightening) return;
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t?.closest('[data-bar-brightness], [data-bar-sun]')) setBrightening(null);
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setBrightening(null);
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [brightening]);
+  // What's up in the room follows each bar's saved brightness (after an Undo or Redo too).
+  useEffect(() => {
+    for (const l of mine)
+      for (const b of barsOf(l)) {
+        const area = isSoundTrack(b.track) || b.track === VOICE_TRACK ? null : areaOfTrack(b.track);
+        if (area != null) setShownBrightness(l.assetId, area, brightnessOf(b));
+      }
+    // `mine` is rebuilt each render from allLinks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allLinks, scene?.sheetId, scene?.number]);
   const placing = usePlacing();
   const zoneShown = useZone();
   const connectBar = (l: MediaLink, i: number, action: string) => {
@@ -943,6 +996,7 @@ export function MediaTimeline({
       ) : (
         <div
           ref={scroller}
+          data-timeline-scroller
           className="grid min-h-0 flex-1 grid-rows-[auto_auto] content-start overflow-y-auto overflow-x-auto"
           style={{ gridTemplateColumns: `${LABEL_COLUMN}px calc((100% - ${LABEL_COLUMN}px) * ${zoom})` }}
           title={
@@ -1483,6 +1537,26 @@ export function MediaTimeline({
                       <DropdownArrow open={picking === key} className="text-paper" />
                     </button>
                     )}
+                    {!voice && !isSoundTrack(bar.track) && (
+                      <button
+                        // Not a drag: pressing it mustn't pick the bar up.
+                        onPointerDown={(e) => e.stopPropagation()}
+                        data-bar-sun
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBrightening(brightening === key ? null : key);
+                        }}
+                        aria-expanded={brightening === key}
+                        aria-label={`Brightness of this bar: ${Math.round(brightnessOf(bar) * 100)}%`}
+                        title={`Brightness ${Math.round(brightnessOf(bar) * 100)}% — click to darken or brighten it in the room`}
+                        className={`flex h-full shrink-0 cursor-pointer items-center justify-center gap-0.5 px-1 font-body text-[13px] leading-none hover:bg-ink/30 ${brightening === key ? 'bg-ink/40' : ''}`}
+                      >
+                        <span aria-hidden="true">{brightnessOf(bar) === 0 ? '☾' : '☀'}</span>
+                        {brightnessOf(bar) < 1 && (
+                          <span className="text-[11px] tabular-nums">{Math.round(brightnessOf(bar) * 100)}%</span>
+                        )}
+                      </button>
+                    )}
                     <button
                       // Not a drag: pressing it mustn't pick the bar up.
                       onPointerDown={(e) => e.stopPropagation()}
@@ -1561,6 +1635,20 @@ export function MediaTimeline({
                       {isConnected(l) && <BarPlays link={l} />}
                     </div>
                   ),
+                  brightening === key && (
+                    // Its brightness slider, under the bar (above it, for a bar low on the timeline).
+                    <BarBrightness
+                      key={`${key}-brightness`}
+                      link={l}
+                      bars={stretchedTogether(l, i)}
+                      style={{
+                        left: `calc(${at(place.from)} + 2px)`,
+                        ...(rowOf(place.track) < trackRows.length / 2
+                          ? { top: `${((rowOf(place.track) + 1) / trackRows.length) * 100}%` }
+                          : { bottom: `${100 - (rowOf(place.track) / trackRows.length) * 100}%` }),
+                      }}
+                    />
+                  ),
                   dragging?.copy && (
                     <div
                       key={`${key}-copy`}
@@ -1606,6 +1694,132 @@ function OpenArrow({ open }: { open: boolean }) {
  * when it fires, and for "every time" which moment and what the voice does; for "on marker arrival",
  * whether a video or sound loops. Each change is one undo step, and the bars follow it.
  */
+/**
+ * A picture or video bar's brightness (its ☀): a slider from 0% (black) to 100% (as it is), with
+ * Darken (0%) and Full (100%) buttons. The room follows the slider as it moves (here and in TouchDesigner);
+ * letting go saves it on the bar — and on its other areas' bars, for a picture placed across several —
+ * as one Undo step.
+ */
+function BarBrightness({ link, bars, style }: { link: MediaLink; bars: number[]; style: CSSProperties }) {
+  const first = barsOf(link)[bars[0]];
+  const saved = Math.round(brightnessOf(first) * 100);
+  const [moving, setMoving] = useState<number | null>(null);
+  const value = moving ?? saved;
+  // Kept inside the part of the timeline that shows (zoomed in, the bar's start may be scrolled away):
+  // nudged clear of the track names on the left, the ruler on top, and the edges.
+  const panel = useRef<HTMLDivElement>(null);
+  // The nudge, set on the panel itself as it's measured (so moving it doesn't redraw the timeline).
+  const shiftNow = useRef({ x: 0, y: 0 });
+  const where = JSON.stringify(style);
+  useLayoutEffect(() => {
+    const el = panel.current;
+    const box = el?.closest<HTMLElement>('[data-timeline-scroller]');
+    if (!el || !box) return;
+    const fit = () => {
+      const r = el.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      const ruler = box.querySelector('[data-tour="timeline-ruler"]')?.getBoundingClientRect();
+      const left = b.left + box.clientLeft + LABEL_COLUMN + 4;
+      const right = b.left + box.clientLeft + box.clientWidth - 4;
+      const top = (ruler ? ruler.bottom : b.top + box.clientTop) + 4;
+      const bottom = b.top + box.clientTop + box.clientHeight - 4;
+      // Where it would be without the nudge.
+      const x0 = r.left - shiftNow.current.x;
+      const y0 = r.top - shiftNow.current.y;
+      const x = Math.max(left, Math.min(x0, right - r.width)) - x0;
+      const y = Math.max(top, Math.min(y0, bottom - r.height)) - y0;
+      if (x === shiftNow.current.x && y === shiftNow.current.y) return;
+      shiftNow.current = { x, y };
+      el.style.transform = `translate(${x}px, ${y}px)`;
+    };
+    fit();
+    box.addEventListener('scroll', fit, { passive: true });
+    window.addEventListener('resize', fit);
+    // The timeline resized, or zoomed (the tracks widen, and the bar's start moves with them).
+    const watch = new ResizeObserver(fit);
+    watch.observe(box);
+    if (el.parentElement) watch.observe(el.parentElement);
+    return () => {
+      box.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
+      watch.disconnect();
+    };
+  }, [where]);
+  const areas = bars.flatMap((n) => areaOfTrack(barsOf(link)[n]?.track) ?? []);
+  const preview = (v: number) => areas.forEach((a) => setShownBrightness(link.assetId, a, v / 100));
+  const save = (v: number) => {
+    setMoving(null);
+    if (v === saved) return;
+    preview(v);
+    updateMediaLinks(
+      (all) =>
+        all.map((x) => {
+          if (!sameLink(x, link)) return x;
+          const [bar, ...copies] = barsOf(x).map((b, n) =>
+            bars.includes(n) ? { ...b, brightness: v === 100 ? undefined : v } : b,
+          );
+          return { ...x, bar, copies };
+        }),
+      v === 0 ? `Darken ${link.assetId}` : `Brightness of ${link.assetId} ${v}%`,
+    );
+  };
+  return (
+    <div
+      ref={panel}
+      data-bar-brightness
+      role="group"
+      aria-label={`Brightness of ${link.assetName ?? link.assetId}`}
+      className="absolute z-40 flex w-[300px] flex-col gap-2 border-2 border-ink bg-paper p-2 font-body text-xs text-ink shadow-lg"
+      style={style}
+    >
+      <p className="font-label text-[9px] uppercase tracking-wide text-muted-ink">
+        Brightness · {link.assetName ?? link.assetId}
+      </p>
+      <div className="flex items-center gap-2">
+        <span aria-hidden="true">☾</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={value}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setMoving(v);
+            preview(v);
+          }}
+          onPointerUp={() => moving !== null && save(moving)}
+          onKeyUp={() => moving !== null && save(moving)}
+          onBlur={() => moving !== null && save(moving)}
+          aria-label="Brightness"
+          aria-valuetext={`${value}%`}
+          className="h-1 min-w-0 flex-1 cursor-pointer accent-[#3c5eac]"
+        />
+        <span aria-hidden="true">☀</span>
+        <span className="w-9 text-right tabular-nums">{value}%</span>
+      </div>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => save(0)}
+          className="flex-1 border border-ink px-2 py-1 hover:bg-ink hover:text-paper"
+          title="Black: nothing of it shows on its area (it keeps playing)"
+        >
+          Darken (0%)
+        </button>
+        <button
+          type="button"
+          onClick={() => save(100)}
+          className="flex-1 border border-ink px-2 py-1 hover:bg-ink hover:text-paper"
+          title="As it is"
+        >
+          Full (100%)
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * A sound bar's volume: a slider from silent to MAX_SOUND_VOLUME (×4, 400%). The sound follows it as it
  * moves (here and in TouchDesigner); letting go saves it on the bar's connection, as one Undo step.
@@ -1859,6 +2073,16 @@ function BarThumb({ link, asset, folder }: { link: MediaLink; asset?: MediaAsset
   }
   if (kind === 'color') {
     return <span className={`${frame} aspect-video`} style={{ background: asset?.value || '#000' }} aria-hidden="true" />;
+  }
+  if (kind === 'spotlight') {
+    // A still white circle on black, as the room shows it.
+    return (
+      <span
+        className={`${frame} aspect-video bg-black`}
+        style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #fff 0 28%, transparent 40%)' }}
+        aria-hidden="true"
+      />
+    );
   }
   if (kind === 'character') {
     // A still glowing dot in its colour (the live character is in the library and the room).

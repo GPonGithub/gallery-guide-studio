@@ -338,8 +338,42 @@ def fade_par(key):
 
 
 def fade_target(key):
-    # A sound's own volume (its bar's slider), which its fade eases up to.
-    return float(lab.fetch('slot_volume', {}).get(key, 1.0)) if isinstance(key, str) else 1.0
+    # A sound's own volume (its bar's slider), or an area's brightness (its bar's sun), which its fade eases up to.
+    if isinstance(key, str):
+        return float(lab.fetch('slot_volume', {}).get(key, 1.0))
+    return area_level(key)
+
+
+def area_level(area):
+    """How bright an area shows its picture or video (0 black - 1 as it is): its timeline bar's brightness."""
+    return float(lab.fetch('area_level', {}).get(area, 1.0))
+
+
+def set_area_level(area, msg):
+    try:
+        level = max(0.0, min(1.0, float(msg.get('brightness', 1.0))))
+    except (TypeError, ValueError):
+        level = 1.0
+    levels = dict(lab.fetch('area_level', {}))
+    levels[area] = level
+    lab.store('area_level', levels)
+    return level
+
+
+def brightness(msg):
+    """A bar's brightness slider moved: the area dims or brightens where it is (mid-fade, the fade eases to it)."""
+    area = int(msg.get('area', 0))
+    if not 1 <= area <= AREAS:
+        return 'area %s?' % msg.get('area'), 'no such area'
+    level = set_area_level(area, msg)
+    p = fade_par(area)
+    if p is not None:
+        if area in fades():
+            p.expr = (FADE_EXPR % area) + (' * %r' % level)
+        else:
+            p.mode = ParMode.CONSTANT
+            p.val = level
+    return 'area %d' % area, 'brightness %d%%' % round(level * 100)
 
 
 def start_fade(key, a, b, seconds, then=None):
@@ -356,7 +390,7 @@ def start_fade(key, a, b, seconds, then=None):
         return
     f[key] = (absTime.seconds, a, b, seconds, tok)
     lab.store('fades', f)
-    p.expr = (FADE_EXPR % key) + (' * %r' % fade_target(key) if isinstance(key, str) else '')
+    p.expr = (FADE_EXPR % key) + (' * %r' % fade_target(key))
     p.mode = ParMode.EXPRESSION
     run("op(%r).module.end_fade(%r, %r, %r)" % (lab.op('receiver_callbacks').path, key, tok, then), delayMilliSeconds=int(seconds * 1000) + 30)
 
@@ -399,6 +433,8 @@ def show(msg):
         return 'area %s?' % msg.get('area'), 'no such area'
     where = 'area %d' % area
     kind = msg.get('kind')
+    # Its bar's brightness (the fade eases up to it; none sent: as it is).
+    set_area_level(area, msg)
     if kind == 'color':
         # A colour wash: the area's colour layer (switch input 2).
         hexv = (msg.get('value') or '#000000').lstrip('#')
@@ -655,6 +691,16 @@ def hello(msg):
     return 'app', 'connected' + (' (zone 1/3 textures put back: %d)' % fixed if fixed else '')
 
 
+# The latest messages as they arrived (with their folder and team), for {"type":"diag"} - so the log
+# can be read with curl instead of the Textport (2026-11-16).
+RECENT = []
+
+
+def diag(msg):
+    t = table('message_log')
+    rows = [[c.val for c in t.row(r)] for r in range(min(t.numRows, int(msg.get('rows', 40))))]
+    return 'diag', 'ok', {'log': rows, 'recent': RECENT[-int(msg.get('rows', 40)):]}
+
 
 # --- the projectors (projector_output.py's windows) --------------------------
 
@@ -869,6 +915,7 @@ HANDLERS = {
     ('media', 'play'): show,
     ('media', 'hide'): hide,
     ('media', 'reload'): reload_file,
+    ('media', 'brightness'): brightness,
     ('sound', 'play'): play_sound,
     ('sound', 'stop'): stop_sound,
     ('sound', 'volume'): sound_volume,
@@ -878,6 +925,7 @@ HANDLERS = {
     ('clear', ''): clear,
     ('medialist', ''): media_list,
     ('hello', ''): hello,
+    ('diag', ''): diag,
     ('projectors', 'status'): projectors,
     ('projectors', 'identify'): projectors,
     ('projectors', 'open'): projectors,
@@ -918,6 +966,14 @@ def handle(text):
     except Exception as e:
         where, result = '', 'error: %s' % e
     log(msg, where, result)
+    if msg.get('type') != 'diag':
+        brief = dict((k, msg[k]) for k in ('type', 'action', 'area', 'id', 'path', 'folder', 'team') if k in msg)
+        if 'items' in msg:
+            brief['items'] = len(msg['items'])
+        brief['result'] = result
+        brief['time'] = time.strftime('%H:%M:%S')
+        RECENT.append(brief)
+        del RECENT[:-60]
     reply = {'type': 'result', 'ok': result not in ('file missing', 'no such area') and not result.startswith('error'),
              'result': result, 'where': where, 'id': msg.get('id'), 'ref': msg.get('ref')}
     reply.update(extra)

@@ -66,6 +66,7 @@ const MEDIA_NOUN: Record<RoomMedia['kind'], string> = {
   text: 'words on a screen',
   color: 'coloured light',
   character: 'animated character that moves with your voice',
+  spotlight: 'white spotlight circle',
 };
 
 /** The room's media, for the prompts: what each action is, and whether it's showing now. */
@@ -198,7 +199,12 @@ async function analyse(
     .map((s) => `- ${s.name}: ${state.slots[s.name]}`)
     .join('\n');
   const exits = [
-    ...stage.exits.map((e, i) => `S${i + 1}: → ${exitLabel(flow, e)} — ${e.onComplete ? 'once the goal is met' : `when ${e.when}`}`),
+    ...stage.exits.map(
+      (e, i) =>
+        `S${i + 1}: → ${exitLabel(flow, e)} — ${
+          e.onComplete ? 'once the goal is met, or as soon as the caller asks to move on to what that stage covers' : `when ${e.when}`
+        }`,
+    ),
     ...flow.globalExits.map((e, i) => `G${i + 1}: → ${exitLabel(flow, e)} — when ${e.when}`),
     // A later stage's own exits: the caller can ask for them now, skipping the stages in between.
     ...lookAheadExits(flow, stage).map((e, i) => `L${i + 1}: → ${exitLabel(flow, e)} — when ${e.when}`),
@@ -222,9 +228,10 @@ async function analyse(
       'value, e.g. Tuesday, Dr Smith, no). Include information for later stages if they volunteer it. Only what they ' +
       'actually said or clearly confirmed, never guesses; a vague answer ("whenever", "not sure") is not a value. If ' +
       'they correct or change something already recorded ("sorry, it\'s actually…"), SET it again with the new value.\n' +
-      "EXIT <id>              if their message clearly matches an exit's condition (never one marked \"once the goal " +
-      'is met" — those happen automatically). Write the word EXIT and just the id, e.g. EXIT S1; never copy the line ' +
-      'from the list of exits.\n' +
+      "EXIT <id>              if their message clearly matches an exit's condition. An exit marked \"once the goal is " +
+      'met" happens by itself when the goal is met; choose it only when the caller asks to move on to what that next ' +
+      'stage covers (e.g. asks about its topic) before this goal is met. Write the word EXIT and just the id, e.g. ' +
+      'EXIT S1; never copy the line from the list of exits.\n' +
       "GOAL MET               only if this stage's goal is now fully achieved (including anything the agent must " +
       'confirm). A goal that waits for the caller to say or do something (greet, answer, arrive) is achieved as ' +
       'soon as their message does it.\n' +
@@ -429,6 +436,13 @@ class Turn {
       if (exit && !exit.onComplete) {
         // The exit's own condition says why ("caller wants to see a specialist").
         this.moveTo(exit, exit.when.trim() || 'the caller asked');
+        return;
+      }
+      // This stage's automatic exit, chosen because the caller asked to move on to what comes next
+      // ("now tell me about the urine test" during the blood test): go there now, rather than staying
+      // here while the reply already talks about the next stage.
+      if (exit && kind === 'S') {
+        this.moveTo(exit, 'the caller asked to move on');
         return;
       }
       this.events.push({ type: 'rejected', text: `Ignored exit "${analysis.exit.id}" — not a valid exit here.` });

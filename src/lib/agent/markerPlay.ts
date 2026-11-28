@@ -1,5 +1,6 @@
 'use client';
 
+import { isSceneZero } from './sceneZero';
 import { useSyncExternalStore } from 'react';
 import {
   allowed,
@@ -181,7 +182,8 @@ export async function markerArrived(
     if (!asset || asset.status !== 'present') continue;
     const covering = barsOf(link).filter((b) => covers(b, at));
     if (asset.kind === 'sound') {
-      if (visualsOnly) continue;
+      // Scene 0's sounds play only with the spotlight bridge (W4-02 button 1), not when it's open to edit.
+      if (visualsOnly || isSceneZero(scene.number)) continue;
       if (covering.length > 0 && !isSoundPlaying(asset.id)) {
         const volume = clampSoundVolume(link.volume);
         // Its bar fades in: eased up from silence.
