@@ -466,6 +466,9 @@ function AutoSave({ changeKey, saving, save }: { changeKey: string; saving: bool
   return null;
 }
 
+
+/** How long the open mic keeps resting after the agent's voice ends (speaker delay and the room's echo). */
+const VOICE_TAIL_MS = 500;
 export default function AgentStudioPage() {
   const [saved, setSaved] = useState<Saved | null>(null);
   // Every scene's media connections — the open scene's are its timeline, which is saved with it.
@@ -715,6 +718,19 @@ export default function AgentStudioPage() {
   } | null>(null);
   // True while the agent's voice is playing — the open mic stays deaf then.
   const [speaking, setSpeaking] = useState(false);
+  // The agent's voice is still coming out of the room's speakers (and echoing) a moment after the browser has
+  // finished playing it: the open mic rests that much longer, so it never hears the agent's last words as the
+  // caller's (2026-11-29: a scene answering its own last sentence).
+  const [voiceTail, setVoiceTail] = useState(false);
+  useEffect(() => {
+    if (speaking) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- follows the voice: on while it speaks
+      setVoiceTail(true);
+      return;
+    }
+    const t = setTimeout(() => setVoiceTail(false), VOICE_TAIL_MS);
+    return () => clearTimeout(t);
+  }, [speaking]);
   const [listening, setListening] = useState(false);
   // A chatbot showing from the timeline places the voice in the room, at its bar's volume.
   useEffect(() => startChatbotVoice(), []);
@@ -3278,7 +3294,23 @@ export default function AgentStudioPage() {
               </button>
             </div>
           )}
-          <div className={`flex items-center gap-2 p-3 ${openMicOn ? '' : 'border-t-2 border-ink'}`}>
+          {/* The caller's words (heard or typed): a big box across the whole panel, the buttons below it. */}
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter sends; Shift+Enter starts a new line.
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            disabled={busy || session.ended}
+            placeholder={listening || openMicOn ? 'Listening…' : 'Type as the caller…'}
+            aria-label="The caller’s words"
+            className={`block h-[120px] w-full shrink-0 resize-none border-x-0 border-b-0 border-t-2 border-ink bg-paper px-4 py-3 font-body text-lg leading-snug text-ink placeholder:font-body placeholder:italic placeholder:text-muted-ink focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-[-3px] focus-visible:outline-ink disabled:bg-muted`}
+          />
+          <div className="flex items-center gap-2 border-t-2 border-ink p-3">
             <button
               onClick={toggleMic}
               disabled={busy || session.ended}
@@ -3294,7 +3326,7 @@ export default function AgentStudioPage() {
               paused={
                 (busy && !speaking) ||
                 session.ended ||
-                (speaking && !saved.interruptByVoice) ||
+                ((speaking || voiceTail) && !saved.interruptByVoice) ||
                 (Boolean(session.cameFrom) && messages.length === 0)
               }
               agentSpeaking={speaking && saved.interruptByVoice}
@@ -3349,18 +3381,10 @@ export default function AgentStudioPage() {
               }}
               onError={setError}
             />
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && submit()}
-              disabled={busy || session.ended}
-              placeholder={listening || openMicOn ? 'Listening…' : 'Type as the caller…'}
-              className={`flex-1 disabled:bg-muted ${fieldInput}`}
-            />
+            <div className="flex-1" />
             {speaking ? (
               <button
                 onClick={() => void interrupt()}
-                // As tall as the message box beside it.
                 className={`inline-flex items-center self-stretch whitespace-nowrap ${buttonPrimary.replace('px-4 py-2', 'px-3 py-0')}`}
                 title={`Stop the agent mid-reply${saved.interruptByVoice && openMicOn ? ' — or just start talking' : ''} (Esc)`}
               >

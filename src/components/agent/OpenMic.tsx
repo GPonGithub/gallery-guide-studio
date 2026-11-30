@@ -42,6 +42,30 @@ const MID_PHRASE_GRACE_MS = 2000;
 const BARGE_IN_WORDS = 2;
 const STOP_WORDS = new Set(['stop', 'wait', 'sorry', 'hold', 'hang', 'excuse', 'pause', 'hey', 'actually', 'no']);
 
+// After the agent has spoken: for this long, what the mic sends is checked against the end of the agent's
+// reply. An echo is the agent's last words in their order (the speakers and the room still sounding as the mic
+// came back), so a sentence whose words mostly run in order through the reply's last words is the agent's own
+// voice, not the caller — dropped (2026-11-29). A caller repeating a word or two of it, or answering in their
+// own order, still gets through.
+const ECHO_WINDOW_MS = 6000;
+const ECHO_TAIL_WORDS = 30;
+const ECHO_SHARE = 0.8;
+function isEcho(heard: string, agentSaid: string): boolean {
+  const tail = wordsOf(agentSaid).slice(-ECHO_TAIL_WORDS);
+  const words = wordsOf(heard);
+  if (words.length < 3 || tail.length === 0) return false;
+  // How many of the heard words follow one another through the reply's end (a misheard word may be skipped).
+  let at = 0;
+  let inOrder = 0;
+  for (const w of words) {
+    const i = tail.indexOf(w, at);
+    if (i < 0) continue;
+    inOrder++;
+    at = i + 1;
+  }
+  return inOrder / words.length >= ECHO_SHARE;
+}
+
 const wordsOf = (text: string) =>
   text
     .toLowerCase()
@@ -110,6 +134,9 @@ export function OpenMic({
   // Nothing counts down until real speech has been heard in this listening session.
   const heardSpeechRef = useRef(false);
   const lastSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  // When the mic last came back from resting (the agent had been thinking or speaking).
+  const resumedAtRef = useRef(0);
+  const wasPausedRef = useRef(true);
   const startedAtRef = useRef(0);
   const rapidFailsRef = useRef(0);
   // Chrome ignores a stop that comes before a session has really started (onstart) — the session then can't be
@@ -168,7 +195,12 @@ export function OpenMic({
       clearSilenceTimer();
       stopSession();
       latest.current.onStatus('paused');
+      wasPausedRef.current = true;
       return;
+    }
+    if (wasPausedRef.current) {
+      wasPausedRef.current = false;
+      resumedAtRef.current = Date.now();
     }
     if (recognitionRef.current) {
       // A session still running from before the pause (it hasn't ended yet): only what it hears from now on
@@ -264,6 +296,11 @@ export function OpenMic({
         transcriptRef.current = '';
         recognition.stop();
         if (!said) return;
+        // The agent's own last words, caught as the mic came back: not the caller.
+        if (Date.now() - resumedAtRef.current < ECHO_WINDOW_MS && isEcho(said, latest.current.agentText)) {
+          console.info(`[mic] dropped the agent's own words: "${said}"`);
+          return;
+        }
         const { text: lastText, at } = lastSentRef.current;
         if (said === lastText && Date.now() - at < DEDUPE_WINDOW_MS) return;
         lastSentRef.current = { text: said, at: Date.now() };

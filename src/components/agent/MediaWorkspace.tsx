@@ -15,7 +15,7 @@ import { setZone, useZone } from '@/lib/agent/zones';
 import { dropUnbacked, hideArea, useRoomShowing, type Shown } from '@/lib/agent/mediaShow';
 import type { MediaAsset } from '@/lib/agent/media';
 import AiCharacter from './AiCharacter';
-import { SpotlightCircle } from './SpotlightCircle';
+import { isRingSpotlight, SpotlightCircle } from './SpotlightCircle';
 import {
   allowed,
   areaOfTrack,
@@ -420,7 +420,7 @@ function PlacedPicture({
           <AiCharacter value={value} />
         </div>
       );
-    else if (kind === 'spotlight') html = <SpotlightCircle />;
+    else if (kind === 'spotlight') html = <SpotlightCircle ring={isRingSpotlight(value)} />;
     else if (kind === 'text') html = <div style={{ ...textStyle(place.w, place.h), background: '#000' }}>{value}</div>;
     // eslint-disable-next-line @next/next/no-img-element -- a local object URL, drawn in perspective
     else if (kind === 'image' && url) html = <img src={url} alt="" style={{ ...fill, objectFit: 'fill' }} />;
@@ -466,7 +466,7 @@ function PlacedPicture({
   else if (kind === 'spotlight')
     body = (
       <foreignObject {...at}>
-        <SpotlightCircle />
+        <SpotlightCircle ring={isRingSpotlight(value)} />
       </foreignObject>
     );
   else if (kind === 'text')
@@ -1117,7 +1117,7 @@ function AreaMedia({ shape, shown }: { shape: ProjectionShape; shown: Shown }) {
       <g>
         {title}
         <foreignObject {...box} clipPath={clip}>
-          <SpotlightCircle />
+          <SpotlightCircle ring={isRingSpotlight(shown.value)} />
         </foreignObject>
       </g>
     );

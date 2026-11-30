@@ -7,7 +7,7 @@ import { SpatialAudioPanel } from './SpatialAudioPanel';
 import { useSpatialPick } from '@/lib/agent/spatialAudio';
 import { DEMO_SCENE, DEMO_SHEET_ID, mediaFolderChanged, useMediaDemo, useMediaFolderRevision } from '@/lib/agent/mediaDemo';
 import { MqttPanel } from './MqttPanel';
-import { SpotlightCircle } from './SpotlightCircle';
+import { isRingSpotlight, SpotlightCircle } from './SpotlightCircle';
 import { DualMicPanel } from './DualMicPanel';
 import { ProjectorsPanel } from './ProjectorsPanel';
 import { TouchDesignerPanel } from './TouchDesignerPanel';
@@ -361,8 +361,8 @@ export function ImmersiveMedia({
    * file). An AI phone is an AI character with the phone look (characterLook.ts).
    */
   const addMade = async (making: MadeKind, name: string, chosen: string) => {
-    const kind = making === 'phone' ? 'character' : making;
-    const value = making === 'phone' ? characterValue('phone', chosen) : chosen;
+    const kind = making === 'phone' ? 'character' : making === 'ring' ? 'spotlight' : making;
+    const value = making === 'phone' ? characterValue('phone', chosen) : making === 'ring' ? 'ring' : chosen;
     const assets = library?.assets ?? [];
     const n = Math.max(0, ...assets.map((a) => Number(/^M-(\d+)$/i.exec(a.id)?.[1] ?? 0))) + 1;
     const item: MediaAsset = {
@@ -374,7 +374,9 @@ export function ImmersiveMedia({
           ? value.trim().split('\n')[0].slice(0, 40)
           : making === 'phone'
             ? 'AI Phone'
-            : kind === 'character'
+            : making === 'ring'
+              ? 'Spotlight ring'
+              : kind === 'character'
               ? 'AI Character'
               : value),
       kind,
@@ -1857,10 +1859,10 @@ function InScene({ used }: { used: boolean }) {
 /** A text or colour item's thumbnail: the words, white on black, or the colour itself — as the room shows it. */
 function MadeThumbnail({ asset }: { asset: MediaAsset }) {
   if (asset.kind === 'spotlight') {
-    // Scene 0's spotlight circle, live (slowly breathing), as the room shows it.
+    // Scene 0's spotlight (circle or ring), live (slowly breathing), as the room shows it.
     return (
       <span className="block aspect-video w-[176px] shrink-0 overflow-hidden border border-ink bg-black">
-        <SpotlightCircle />
+        <SpotlightCircle ring={isRingSpotlight(asset.value)} />
       </span>
     );
   }
@@ -1927,9 +1929,18 @@ function CharacterColour({ value, onChange }: { value: string; onChange: (value:
   );
 }
 
-/** What + Make offers: an AI phone is an AI character on a phone's screen (kind 'character'). */
-type MadeKind = 'text' | 'color' | 'character' | 'phone';
-const MAKE_LABEL: Record<MadeKind, string> = { text: 'Text', color: 'Colour', character: 'AI Character', phone: 'AI Phone' };
+/**
+ * What + Make offers: an AI phone is an AI character on a phone's screen (kind 'character'); a spotlight
+ * ring is the spotlight with a dark centre (kind 'spotlight', value 'ring').
+ */
+type MadeKind = 'text' | 'color' | 'character' | 'phone' | 'ring';
+const MAKE_LABEL: Record<MadeKind, string> = {
+  text: 'Text',
+  color: 'Colour',
+  character: 'AI Character',
+  phone: 'AI Phone',
+  ring: 'Spotlight ring',
+};
 /** Grey and white squares behind a see-through item: where it's transparent. */
 const CHECKERBOARD = 'bg-[conic-gradient(#d4d4d4_25%,#fff_0_50%,#d4d4d4_0_75%,#fff_0)] bg-[length:16px_16px]';
 
@@ -1945,12 +1956,12 @@ function MakeItem({ onAdd }: { onAdd: (kind: MadeKind, name: string, value: stri
   };
   const small = 'border border-ink px-2.5 py-1 font-label text-[10px] uppercase tracking-wide';
   const ready =
-    making === 'character' || making === 'phone' ? true : making === 'color' ? /^#[0-9a-f]{6}$/i.test(value) : value.trim() !== '';
+    making === 'character' || making === 'phone' || making === 'ring' ? true : making === 'color' ? /^#[0-9a-f]{6}$/i.test(value) : value.trim() !== '';
   return (
     <div className="flex flex-col gap-1.5" data-tour="media-make">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-label text-[10px] uppercase tracking-wide text-muted-ink">Make</span>
-        {(['text', 'color', 'character', 'phone'] as const).map((k) => (
+        {(['text', 'color', 'character', 'phone', 'ring'] as const).map((k) => (
           <button
             key={k}
             onClick={() => open(k)}
@@ -1973,12 +1984,24 @@ function MakeItem({ onAdd }: { onAdd: (kind: MadeKind, name: string, value: stri
                   ? 'Name, e.g. Maya (blue)'
                   : making === 'phone'
                     ? 'Name, e.g. Maya on the phone'
+                  : making === 'ring'
+                    ? 'Name, e.g. Spotlight ring'
                   : 'Name, e.g. Night blue'
             }
             aria-label="Name"
             className="border border-ink bg-paper px-2 py-1 font-body text-xs text-ink"
           />
-          {making === 'character' || making === 'phone' ? (
+          {making === 'ring' ? (
+            <span className="flex items-stretch gap-2">
+              <span className="block aspect-video w-[140px] shrink-0 overflow-hidden border border-ink bg-black">
+                <SpotlightCircle ring />
+              </span>
+              <span className="flex flex-col justify-center gap-1 font-body text-[11px] text-muted-ink">
+                The spotlight with a dark centre: only its ring of coloured light, with waves pulsing out. Put it on the
+                room drawing like the spotlight circle.
+              </span>
+            </span>
+          ) : making === 'character' || making === 'phone' ? (
             <span className="flex items-stretch gap-2">
               <span
                 className={`block aspect-video w-[140px] shrink-0 overflow-hidden border border-ink ${making === 'phone' ? CHECKERBOARD : 'bg-black'}`}

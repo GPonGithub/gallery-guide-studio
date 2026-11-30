@@ -7,6 +7,9 @@ import { useEffect, useRef } from 'react';
  * that lights whoever stands in it, with ribbons of coloured energy (the orb's pink, cyan, blue and
  * violet) rippling round its edge, rings of light pulsing out from it, and a soft halo.
  *
+ * Two styles (the item's value): the circle (''), and the ring ('ring', 2026-11-29) — dark in the centre,
+ * only the ring of coloured energy round its edge, with the rings of light pulsing out from it.
+ *
  * It fills the box it's given: drawn in a -1…1 square stretched to the box, so in a box that isn't square
  * it's an ellipse. TouchDesigner shows it from /spotlight/show (a 16:9 page) stretched onto the circle's
  * square on the room drawing, so it lands round on the walls; the drawing draws the same thing.
@@ -23,7 +26,10 @@ function rgba(hex: string, a: number) {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Math.max(0, Math.min(1, a))})`;
 }
 
-export function SpotlightCircle() {
+/** The spotlight's style, from its item's value: 'ring' is the ring; anything else the circle. */
+export const isRingSpotlight = (value?: string) => value === 'ring';
+
+export function SpotlightCircle({ ring = false }: { ring?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -77,11 +83,20 @@ export function SpotlightCircle() {
       octx.setTransform(ow / 2, 0, 0, oh / 2, ow / 2, oh / 2);
       octx.globalCompositeOperation = 'lighter';
 
-      // The halo round the circle.
-      const halo = octx.createRadialGradient(0, 0, R * 0.9, 0, 0, 1);
-      halo.addColorStop(0, rgba(COLORS[1], 0.28 + 0.15 * beat));
-      halo.addColorStop(0.4, rgba(COLORS[3], 0.12 + 0.08 * beat));
-      halo.addColorStop(1, rgba(COLORS[2], 0));
+      // The halo round the circle. (The ring keeps its centre dark: its halo starts at the edge, and a
+      // faint glow just inside it, so the ring reads as light on both sides.)
+      const halo = ring ? octx.createRadialGradient(0, 0, 0, 0, 0, 1) : octx.createRadialGradient(0, 0, R * 0.9, 0, 0, 1);
+      if (ring) {
+        halo.addColorStop(0, rgba(COLORS[2], 0));
+        halo.addColorStop(R * 0.78, rgba(COLORS[2], 0));
+        halo.addColorStop(R * 0.98, rgba(COLORS[1], 0.3 + 0.15 * beat));
+        halo.addColorStop(Math.min(0.99, R * 1.25), rgba(COLORS[3], 0.12 + 0.08 * beat));
+        halo.addColorStop(1, rgba(COLORS[2], 0));
+      } else {
+        halo.addColorStop(0, rgba(COLORS[1], 0.28 + 0.15 * beat));
+        halo.addColorStop(0.4, rgba(COLORS[3], 0.12 + 0.08 * beat));
+        halo.addColorStop(1, rgba(COLORS[2], 0));
+      }
       octx.fillStyle = halo;
       octx.fillRect(-1, -1, 2, 2);
 
@@ -143,7 +158,8 @@ export function SpotlightCircle() {
       ctx.globalAlpha = 1;
       ctx.filter = 'none';
 
-      // --- the white centre, over the energy's inner edge ---
+      // --- the white centre, over the energy's inner edge (the ring has none: its centre stays dark) ---
+      if (ring) return;
       ctx.globalCompositeOperation = 'source-over';
       ctx.setTransform(W / 2, 0, 0, H / 2, W / 2, H / 2);
       const core = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 1.06);
@@ -163,7 +179,7 @@ export function SpotlightCircle() {
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, []);
+  }, [ring]);
 
   return <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%', background: '#000' }} />;
 }
