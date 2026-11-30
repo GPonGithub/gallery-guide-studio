@@ -119,7 +119,17 @@ const setStatus = (next: Partial<TDStatus>) => {
   changed();
 };
 
-const isOpen = () => socket?.readyState === WebSocket.OPEN;
+/*
+ * The page's one live connection, kept on the window: when this file is reloaded while the page stays open
+ * (the dev server's hot reload), the old copy of it stays connected, with its own idea of what the room
+ * shows — on 2026-11-30 an old copy hid the spotlight when a scene opened. Only the newest copy may send.
+ */
+const LIVE = '__galleryGuideTDSocket';
+const live = () => (typeof window === 'undefined' ? null : ((window as unknown as Record<string, WebSocket | undefined>)[LIVE] ?? null));
+const setLive = (s: WebSocket) => {
+  if (typeof window !== 'undefined') (window as unknown as Record<string, WebSocket | undefined>)[LIVE] = s;
+};
+const isOpen = () => socket?.readyState === WebSocket.OPEN && (live() === null || live() === socket);
 
 function disconnect() {
   if (retry) clearTimeout(retry);
@@ -143,6 +153,7 @@ function connect() {
     return;
   }
   socket = s;
+  setLive(s);
   setStatus({ state: 'connecting' });
   s.onopen = () => {
     if (socket !== s) return;
@@ -267,7 +278,9 @@ async function greet() {
   send({ type: 'projectors', action: 'status' });
   send({ type: 'numbers', action: 'status' });
   await sendMediaList();
+  greeting = true;
   send({ type: 'clear' });
+  greeting = false;
   sent.clear();
   syncVisuals(current);
   if (lastLevels) send({ type: 'levels', gain: lastLevels.gain * masterLevel(), ms: 0 });
@@ -302,11 +315,17 @@ export function showProjections(address?: string): Promise<void> {
 /** Sends one message, if connected; returns whether it went. */
 export function send(message: Record<string, unknown>): boolean {
   if (!isOpen()) return false;
+  // A scene opening while Scene 0 is up (the bridge): Scene 0 is all the room shows (the open scene is held
+  // back), so there's nothing to clear — clearing would start the spotlight's page over (a jump) and stop
+  // Scene 0's sounds. It plays on, seamlessly (2026-11-30).
+  if (message.type === 'clear' && bridgeShown && !greeting) return true;
   socket!.send(JSON.stringify(message));
-  // The room cleared (a scene opening, or connecting) while Scene 0 is up (the bridge): it goes straight back.
+  // The room cleared on connecting while Scene 0 is up: it goes straight back.
   if (message.type === 'clear' && bridgeShown) showBridge();
   return true;
 }
+/** True while greet clears a newly connected TouchDesigner (that clear always goes). */
+let greeting = false;
 
 // --- the room's pictures and video ------------------------------------------
 
@@ -478,9 +497,10 @@ export function setSceneZeroOpen(open: boolean) {
 
 /**
  * Scene 0 fades out (over `fadeOut` s), then the room comes up on what the scene open now shows (each
- * area over `fadeIn` s, or its bar's own fade in if longer). `onBack` runs just before.
+ * area over `fadeIn` s, or its bar's own fade in if longer). `onBack` runs just before; if it returns a
+ * promise (the marker's stage being put back up), the room waits for it.
  */
-export function tdBridgeOff(fadeOut: number, fadeIn: number, onBack?: () => void) {
+export function tdBridgeOff(fadeOut: number, fadeIn: number, onBack?: () => void | Promise<void>) {
   if (!bridge && !bridgeTimer) return;
   if (bridgeTimer) clearTimeout(bridgeTimer);
   const areas = bridgeShown && bridge ? bridge.areas : [];
@@ -488,10 +508,14 @@ export function tdBridgeOff(fadeOut: number, fadeIn: number, onBack?: () => void
   bridgeShown = false;
   revealing = true;
   for (const a of areas) send({ type: 'media', action: 'hide', area: a.area, ...(fadeOut > 0 && { fade: fadeOut }) });
-  bridgeTimer = setTimeout(() => {
+  bridgeTimer = setTimeout(async () => {
     bridgeTimer = null;
+    // Still held back (revealing) while onBack works out what the open scene shows: a scene opened while
+    // Scene 0 was up may not have put its stage up yet (2026-11-30: the room stayed black).
+    await Promise.resolve(onBack?.()).catch(() => {});
+    // Pressed on again meanwhile: that press has the room.
+    if (bridge || bridgeTimer) return;
     revealing = false;
-    onBack?.();
     revealFade = fadeIn;
     syncVisuals(current);
     revealFade = 0;

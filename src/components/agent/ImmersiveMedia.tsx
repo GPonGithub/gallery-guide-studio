@@ -568,6 +568,18 @@ export function ImmersiveMedia({
   };
 
   const assets = library?.assets ?? [];
+  const connectProps: Connect = {
+    scene: sceneSheet ? { sheetId: sceneSheet.sheetId, number: sceneSheet.number, name: sceneName } : null,
+    actions: actions && actions.key === sceneKey ? actions : null,
+    rereading,
+    onReread: () => void rereadActions(),
+    links,
+    onToggle: toggleLink,
+    onRemove: removeLink,
+    onTiming: setTiming,
+    onPlays: setPlays,
+    onTryVoice,
+  };
   // A sound's bar clicked on the timeline: step 6 opens on it.
   const spatialAsked = useSpatialPick().asked;
 
@@ -650,7 +662,30 @@ export function ImmersiveMedia({
         }}
       >
         {!folder ? (
-          <p className="font-body text-xs italic text-muted-ink">Choose the media folder first (1 · Media folder).</p>
+          // No folder: the items made in the app (Scene 0's spotlight circle and ring, texts, colours, AI
+          // characters) need none, so they're listed and can be made and placed all the same (2026-11-30).
+          <>
+            <p className="font-body text-xs italic text-muted-ink">
+              {sceneSheet
+                ? 'Pictures, videos and sounds need the media folder (1 · Media folder). Items made in the app are here without one.'
+                : 'Open a scene from your Google Sheet to see its media library.'}
+            </p>
+            {sceneSheet && (
+              <>
+                <MakeItem onAdd={addMade} />
+                {assets.some((a) => isMade(a.kind)) && (
+                  <MediaList
+                    folder={null}
+                    assets={assets.filter((a) => isMade(a.kind))}
+                    onRemoveMade={(a) => void removeMade(a)}
+                    onMadeValue={(a, v) => void setMadeValue(a, v)}
+                    show={false}
+                    connect={connectProps}
+                  />
+                )}
+              </>
+            )}
+          </>
         ) : assets.length === 0 ? (
           <p className="font-body text-xs italic text-muted-ink">
             {busy ? 'Loading the media…' : 'No media files in the folder yet.'}
@@ -686,18 +721,7 @@ export function ImmersiveMedia({
               onRemoveMade={(a) => void removeMade(a)}
               onMadeValue={(a, v) => void setMadeValue(a, v)}
               show={libraryOpen && readable === true}
-              connect={{
-                scene: sceneSheet ? { sheetId: sceneSheet.sheetId, number: sceneSheet.number, name: sceneName } : null,
-                actions: actions && actions.key === sceneKey ? actions : null,
-                rereading,
-                onReread: () => void rereadActions(),
-                links,
-                onToggle: toggleLink,
-                onRemove: removeLink,
-                onTiming: setTiming,
-                onPlays: setPlays,
-                onTryVoice,
-              }}
+              connect={connectProps}
             />
           </>
         )}
@@ -921,7 +945,8 @@ function MediaList({
   onRemoveMade,
   onMadeValue,
 }: {
-  folder: MediaFolder;
+  /** Null when no folder is chosen: then only made items are listed. */
+  folder: MediaFolder | null;
   assets: MediaAsset[];
   show: boolean;
   connect: Connect;
@@ -1044,7 +1069,7 @@ function MediaList({
           >
             {/* The details sit level with the thumbnail's top edge, Connect with Action with its bottom edge. */}
             <div className="flex items-stretch gap-3">
-              {isMade(a.kind) ? (
+              {isMade(a.kind) || !folder ? (
                 <MadeThumbnail asset={a} />
               ) : (
                 // Keyed by its file and folder: a new folder or path starts it afresh (a failed preview didn't clear).

@@ -21,6 +21,7 @@ import { OnboardingTour } from '@/components/agent/OnboardingTour';
 import { SceneButtons } from '@/components/agent/SceneButtons';
 import { TeamToggle } from '@/components/agent/TeamToggle';
 import { ProjectFileButtons } from '@/components/agent/ProjectFileButtons';
+import { RestartServerButton } from '@/components/agent/RestartServerButton';
 import { LocalBackupNote } from '@/components/agent/LocalBackupNote';
 import { useHosting } from '@/lib/agent/hosting';
 import { ONBOARDING_STEPS } from '@/components/agent/onboardingSteps';
@@ -2809,6 +2810,7 @@ export default function AgentStudioPage() {
             {dirty ? 'Not Saved' : 'Saved'}
           </button>
           <ProjectFileButtons />
+          <RestartServerButton />
           <AutoSave changeKey={autosaveKey} saving={saving} save={saveNow} />
         </div>
       </header>

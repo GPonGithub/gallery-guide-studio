@@ -21,6 +21,7 @@ import {
 import { clampSoundVolume, playSound, startLoop, stopBridgeSounds, stopSounds, type BridgeSource } from './mediaPlayback';
 import { setBridgeShowing, type Shown } from './mediaShow';
 import { areaUvMatrix } from './roomPlacement';
+import { replayMarker } from './markerPlay';
 import { holdSceneLabel } from './sceneLabel';
 import { isSceneZero, SCENE_ZERO } from './sceneZero';
 import { tdBridgeOff, tdBridgeOn, tdBridgeUpdate, visualMessage } from './touchDesigner';
@@ -164,11 +165,14 @@ export async function toggleBridge(sheetId: string | null, onDark?: () => void) 
     started.clear();
     unfollow?.();
     unfollow = null;
-    tdBridgeOff(REVEAL_FADE_OUT, REVEAL_FADE_IN, () => {
+    tdBridgeOff(REVEAL_FADE_OUT, REVEAL_FADE_IN, async () => {
       setBridgeShowing(null);
       holdSceneLabel(false);
       letGo(pictureUrls);
       pictureUrls = [];
+      // The scene open now puts its marker's stage up again: one opened while Scene 0 was up had its
+      // pictures cleared (scenes empty the room as they open) and may not have put them back.
+      await replayMarker();
     });
     return;
   }
