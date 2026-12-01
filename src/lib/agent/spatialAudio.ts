@@ -136,6 +136,28 @@ export function rememberPath(sheetId: string, sceneNumber: string, assetId: stri
   }
 }
 
+/** Moves a scene's remembered positions and movements to a new number (the spotlight scene's 0 → 99, sceneZero.ts). */
+export function renumberScenePans(sheetId: string, from: string, to: string) {
+  const prefix = `${sheetId}#${from}|`;
+  for (const storageKey of [PAN_KEY, PATH_KEY]) {
+    try {
+      const all = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}') as Record<string, unknown>;
+      if (!all || typeof all !== 'object') continue;
+      let changed = false;
+      for (const k of Object.keys(all)) {
+        if (!k.startsWith(prefix)) continue;
+        const moved = `${sheetId}#${to}|${k.slice(prefix.length)}`;
+        if (!(moved in all)) all[moved] = all[k];
+        delete all[k];
+        changed = true;
+      }
+      if (changed) window.localStorage.setItem(storageKey, JSON.stringify(all));
+    } catch {
+      // No storage, or not readable: the bars still hold them.
+    }
+  }
+}
+
 /** A scene's sound's recorded movement: any of its bars', else the remembered one; null when it has none. */
 export function soundPath(
   sheetId: string,

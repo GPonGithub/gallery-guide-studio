@@ -632,6 +632,32 @@ export async function addMediaLinks(more: MediaLink[]) {
   setLinks([...shared, ...more]);
 }
 
+/**
+ * Moves everything a scene keeps under its number to a new one: its media-store entries (folder, library,
+ * button sounds — every "<kind>:<sheet>#<number>") and its connections. An entry the new number already has
+ * is kept, and the old one left where it was. For the spotlight scene's move from 0 to 99 (sceneZero.ts).
+ * Not an undo step.
+ */
+export async function renumberSceneMedia(sheetId: string, from: string, to: string): Promise<void> {
+  const oldKey = mediaSceneKey({ sheetId, number: from });
+  const newKey = mediaSceneKey({ sheetId, number: to });
+  const keys = await run<IDBValidKey[]>('media', 'readonly', (s) => s.getAllKeys());
+  const have = new Set(keys.filter((k): k is string => typeof k === 'string'));
+  for (const k of have) {
+    if (!k.endsWith(`:${oldKey}`)) continue;
+    const target = `${k.slice(0, k.length - oldKey.length)}${newKey}`;
+    if (have.has(target)) continue;
+    const value = await run<unknown>('media', 'readonly', (s) => s.get(k));
+    await run('media', 'readwrite', (s) => s.put(value, target));
+    await run('media', 'readwrite', (s) => s.delete(k));
+  }
+  const saved = await loadMediaLinks();
+  shared ??= saved;
+  const before = shared;
+  const moved = before.map((l) => (l.sheetId === sheetId && l.sceneNumber === from ? { ...l, sceneNumber: to } : l));
+  if (moved.some((l, i) => l !== before[i])) setLinks(moved);
+}
+
 function setLinks(next: MediaLink[]) {
   shared = next;
   void saveMediaLinks(next);

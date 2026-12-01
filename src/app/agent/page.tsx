@@ -32,7 +32,7 @@ import { forgetMarker, markerArrived, replayMarker, setMarkerProblem, useMarkerS
 import { send as sendToTD, setSceneZeroOpen } from '@/lib/agent/touchDesigner';
 import { isPress, useMqttMessages } from '@/lib/agent/mqttEvents';
 import { BRIDGE_FADE_OUT, bridgeOn, toggleBridge } from '@/lib/agent/spotlight';
-import { ensureSceneZero, isSceneZero } from '@/lib/agent/sceneZero';
+import { ensureSceneZero, isOldSpotlight, isSceneZero, spotlightNumber } from '@/lib/agent/sceneZero';
 import { playButtonSound } from '@/lib/agent/buttonSounds';
 import { dualSpeakers, judgeHeard, lastIgnored, markSpeechStart, personLabel, setSceneTextSource, usePersonTalking } from '@/lib/agent/dualMic';
 import { MEDIA_TOUR_STEPS, mediaTourActions } from '@/components/agent/mediaTour';
@@ -1060,6 +1060,11 @@ export default function AgentStudioPage() {
       // Every sheet has a Scene 0, the spotlight bridge's (sceneZero.ts): made the first time it's missing.
       const sheetGid = all.find((p) => p.sheet?.sheetId === activeSheetId)?.sheet?.gid;
       if (activeSheetId && sheetGid !== undefined && !stale && (await ensureSceneZero(activeSheetId, sheetGid).catch(() => false))) {
+        // The spotlight scene open while it moved to the team's number (0 → 99): the open copy follows.
+        const n = spotlightNumber();
+        setSaved((s) =>
+          s?.sceneSheet && isOldSpotlight(s.sceneSheet) ? { ...s, sceneSheet: { ...s.sceneSheet, number: n } } : s,
+        );
         if (!stale) setSheetScenesVersion((v) => v + 1);
         return;
       }

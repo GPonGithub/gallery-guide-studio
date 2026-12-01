@@ -23,7 +23,7 @@ import { setBridgeShowing, type Shown } from './mediaShow';
 import { areaUvMatrix } from './roomPlacement';
 import { replayMarker } from './markerPlay';
 import { holdSceneLabel } from './sceneLabel';
-import { isSceneZero, SCENE_ZERO } from './sceneZero';
+import { isSceneZero, spotlightNumber } from './sceneZero';
 import { tdBridgeOff, tdBridgeOn, tdBridgeUpdate, visualMessage } from './touchDesigner';
 
 /**
@@ -72,7 +72,7 @@ const started = new Set<string>();
 
 /** What Scene 0 of this sheet puts up: each area's item (for TouchDesigner and the drawing), and its sounds. */
 async function sceneZeroMedia(sheetId: string) {
-  const key = mediaSceneKey({ sheetId, number: SCENE_ZERO });
+  const key = mediaSceneKey({ sheetId, number: spotlightNumber() });
   const [links, library] = await Promise.all([loadMediaLinks(), loadLibrary(key)]);
   const assets = new Map((library?.assets ?? []).map((a) => [a.id, a]));
   const folder: MediaFolder | null = await savedMediaFolder(key).catch(() => null);
@@ -125,7 +125,7 @@ async function sceneZeroMedia(sheetId: string) {
       });
     }
   }
-  const source: BridgeSource = { scene: key, sheetId, number: SCENE_ZERO, folder: folderName };
+  const source: BridgeSource = { scene: key, sheetId, number: spotlightNumber(), folder: folderName };
   return { visuals: [...visuals.values()], sound, source, made };
 }
 
