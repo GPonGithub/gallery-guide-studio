@@ -688,7 +688,12 @@ def hello(msg):
         fixed = fix_zone_textures()
     except Exception:
         fixed = 0
-    return 'app', 'connected' + (' (zone 1/3 textures put back: %d)' % fixed if fixed else '')
+    try:
+        moved = check_screens(force=True)
+    except Exception:
+        moved = []
+    return 'app', 'connected' + (' (zone 1/3 textures put back: %d)' % fixed if fixed else '') + (
+        ' (projector windows put back: %s)' % ', '.join(w.name for w in moved) if moved else '')
 
 
 # The latest messages as they arrived (with their folder and team), for {"type":"diag"} - so the log
@@ -747,6 +752,70 @@ def heal_screens(wins):
     return moved
 
 
+# Projectors 5 and 6 found by SIZE (2026-12-07). Five of the six Epsons report the same serial number, so
+# macOS keeps reshuffling the pair beside the wall projectors (three arrangements seen: 11-10, 11-11,
+# 12-07). A remembered position can then belong to the OTHER projector, and zones 1 and 3 swap. Rule:
+# projector 6 is the only 2560-wide screen; projector 5 is the leftmost of the other projector screens
+# (not the Acer) that wall projectors 1-4 aren't using. Checked on hello, on every projectors message
+# and, at most every SIDE_CHECK_SECONDS, on any other message; a window is only reopened if it moved.
+SIDE_WIDE = 2560
+SIDE_CHECK_SECONDS = 5
+SIDE_CHECKED = [0.0]
+
+
+def place_side_projectors(wins):
+    """Points windows 5 and 6 at their screens by size; returns the windows whose screen changed."""
+    byn = dict((w.digits, w) for w in wins)
+    w5, w6 = byn.get(5), byn.get(6)
+    if w5 is None or w6 is None:
+        return []
+    wide = [m for m in monitors if not m.isPrimary and m.width == SIDE_WIDE]
+    if len(wide) != 1:
+        return []  # Not the room's setup (or the wide projector is unplugged): leave everything alone.
+    walls = set(byn[n].par.display.eval() for n in (1, 2, 3, 4) if n in byn)
+    free = sorted((m for m in monitors if not m.isPrimary and m.width != SIDE_WIDE and m.index not in walls),
+                  key=lambda m: m.left)
+    if not free:
+        return []
+    moved = []
+    for w, m in ((w6, wide[0]), (w5, free[0])):
+        if w.par.display.eval() != m.index:
+            w.par.display = m.index
+            moved.append(w)
+        w.store('screen_at', [m.left, m.top])
+    return moved
+
+
+def reopen_windows(ws):
+    """A window shows on its new screen only once reopened: close, then open one at a time."""
+    ws = [w for w in ws if getattr(w, 'isOpen', False)]
+    for w in ws:
+        w.par.winclose.pulse()
+    for k, w in enumerate(ws):
+        run('op(args[0]).par.winopen.pulse()', w.path, delayFrames=15 + 12 * k)
+
+
+def check_screens(force=False):
+    """Every projector window back on its own screen (positions, then 5 and 6 by size). Returns the moved."""
+    now_s = time.time()
+    if not force and now_s - SIDE_CHECKED[0] < SIDE_CHECK_SECONDS:
+        return []
+    SIDE_CHECKED[0] = now_s
+    po = projector_out()
+    if po is None:
+        return []
+    wins = projector_windows(po)
+    moved = heal_screens(wins)
+    if any(w.fetch('screen_at', None, search=False) is None for w in wins):
+        remember_screens(wins)
+    moved += [w for w in place_side_projectors(wins) if w not in moved]
+    if moved:
+        reopen_windows(moved)
+        log({'type': 'projectors', 'action': 'auto'}, 'screens',
+            'put back: ' + ', '.join(w.name for w in moved))
+    return moved
+
+
 def projector_state():
     """What the app's projector step shows: how many projectors, and whether their numbers are up."""
     po = projector_out()
@@ -768,10 +837,9 @@ def projectors(msg):
     if po is None:
         return 'projectors', NO_PROJECTORS, {'ok': False, 'projectors': None}
     wins = projector_windows(po)
-    # Screens renumbered since (a projector plugged in or out): point the numbers back at the same screens.
-    healed = heal_screens(wins)
-    if any(w.fetch('screen_at', None, search=False) is None for w in wins):
-        remember_screens(wins)
+    # Screens renumbered or reshuffled since (a projector plugged in or out, macOS rearranging the
+    # identical Epsons): every window back on its own screen first.
+    check_screens(force=True)
     if action == 'identify':
         po.par.Identify = bool(msg.get('on'))
         result = 'numbers shown' if msg.get('on') else 'numbers hidden'
@@ -950,6 +1018,12 @@ def handle(text):
     # black whatever the areas show (2026-11-16). Any message from the app starts it again.
     if msg.get('type') != 'voice' and not op('/').time.play:
         op('/').time.play = True
+    # Projectors 5 and 6 reshuffled by macOS: caught on the next message (at most every few seconds).
+    if msg.get('type') not in ('voice', 'diag', 'hello', 'projectors'):
+        try:
+            check_screens()
+        except Exception as e:
+            log({'type': 'projectors', 'action': 'auto'}, 'screens', 'error: %s' % e)
     if 'cue' in msg and 'type' not in msg:
         # A stage cue from the app's server (the flow's TouchDesigner address).
         log({'type': 'cue', 'action': msg.get('cue', ''), 'id': msg.get('stage', '')}, '', 'cue')
