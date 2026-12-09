@@ -67,6 +67,7 @@ const MEDIA_NOUN: Record<RoomMedia['kind'], string> = {
   color: 'coloured light',
   character: 'animated character that moves with your voice',
   spotlight: 'white spotlight circle',
+  disco: 'bright colours pulsing with the music',
 };
 
 /** The room's media, for the prompts: what each action is, and whether it's showing now. */
@@ -515,11 +516,16 @@ function responderSystem(
   const missing = stage.collect.filter((s) => !state.slots[s.name]);
   const parts = [
     speakers &&
-      `TWO PEOPLE ARE IN THIS CONVERSATION, each on their own microphone: ${speakers.left} and ${speakers.right}. ` +
-        `Each of their messages starts with who said it ("${speakers.left}: …"); a message without a name is from ` +
-        'whichever of them spoke. Reply to the person who just spoke — use their name or role naturally where it ' +
-        'fits — and keep both of them in the conversation. Never mix up who said what, and never start your reply ' +
-        'with a name and a colon.',
+      (speakers.left === speakers.right
+        ? // One person in the scene, on either microphone.
+          `ONE PERSON IS IN THIS CONVERSATION: ${speakers.left}. Their messages start with their name ("${speakers.left}: …"). ` +
+          'Talk only to them, and never start your reply with a name and a colon.'
+        : `TWO PEOPLE ARE IN THIS CONVERSATION, each on their own microphone: ${speakers.left} and ${speakers.right}. ` +
+          `Each of their messages starts with who said it ("${speakers.left}: …"); a message without a name is from ` +
+          'whichever of them spoke. Reply to the person who just spoke — use their name or role naturally where it ' +
+          'fits — and keep both of them in the conversation, unless the scene\'s instructions say when one of them ' +
+          'is not to be answered yet: those come first. Never mix up who said what, and never start your reply ' +
+          'with a name and a colon.'),
     `CURRENT GOAL: ${stage.goal}`,
     stage.instructions.trim() && `HOW TO APPROACH IT:\n${stage.instructions.trim()}`,
     collected.length > 0 &&
@@ -570,6 +576,16 @@ function responderSystem(
       `The conversation has just moved on from "${arrivedFrom.stage.name}" (${arrivedFrom.reason}). Continue ` +
         'naturally from what was just said — don\'t announce the change.',
     state.expressive &&
+      state.clearDelivery &&
+      'EXPRESSIVE DELIVERY: an expressive voice performs your words, and every [cue] you write changes how it sounds. ' +
+        'Speak clearly and professionally at full volume, like a confident presenter addressing a room. Most replies ' +
+        'need no cue at all; if you use one, it may only be [clear], [confident], [professional] or [matter-of-fact], ' +
+        'and never more than one per reply. Never use [whispers], [softly], [quietly], [gently], [warmly], [tenderly], ' +
+        '[reassuring], [sighs], [breathy], [laughs softly], [excited], [curious] or any cue that lowers, softens, ' +
+        'slows or dramatises the voice. Never flatter or gush. No other stage directions, and never write laughter ' +
+        'out as words.',
+    state.expressive &&
+      !state.clearDelivery &&
       'EXPRESSIVE DELIVERY: an expressive voice performs your words. Add one or two short performance cues in square ' +
         'brackets right before the words they shape — e.g. [warmly], [gently], [reassuring], [excited], [curious], ' +
         '[laughs softly], [sighs], [whispers], [short pause]. Match the moment and the persona; never more than two per ' +

@@ -12,16 +12,16 @@
  * or a text, a colour or an AI character made in the app (no file — see isMade).
  * An AI character is the animated orb that moves with the chatbot's voice (AiCharacterOrb).
  */
-export type MediaKind = 'image' | 'video' | 'sound' | 'text' | 'color' | 'character' | 'spotlight';
+export type MediaKind = 'image' | 'video' | 'sound' | 'text' | 'color' | 'character' | 'spotlight' | 'disco';
 /**
  * Text, colour, AI character and spotlight items are made in the app: no file, never found or lost by a
  * folder refresh. The spotlight is Scene 0's soft white circle (spotlight.ts), there from the start.
  */
 export const isMade = (kind: MediaKind) =>
-  kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight';
+  kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight' || kind === 'disco';
 /** Shows and stays as it is (a picture, a text, a colour, an AI character) — no playing, so no looping. */
 export const isStill = (kind: MediaKind | undefined) =>
-  kind === 'image' || kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight';
+  kind === 'image' || kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight' || kind === 'disco';
 export type MediaStatus = 'present' | 'missing';
 
 export type MediaAsset = {
@@ -51,6 +51,7 @@ const EXTENSIONS: Record<MediaKind, string[]> = {
   color: [],
   character: [],
   spotlight: [],
+  disco: [],
 };
 
 /** What kind of media a file is, from its extension — null for anything else (documents, project files…). */
@@ -62,8 +63,8 @@ export function kindOf(fileName: string): MediaKind | null {
 }
 
 /** How the sheet shows each kind. */
-export const KIND_LABEL: Record<MediaKind, string> = { image: 'Image', video: 'Video', sound: 'Sound', text: 'Text', color: 'Colour', character: 'AI Character', spotlight: 'Spotlight' };
-export const KIND_TAG: Record<MediaKind, string> = { image: 'IMG', video: 'VID', sound: 'SND', text: 'TXT', color: 'CLR', character: 'AIC', spotlight: 'SPT' };
+export const KIND_LABEL: Record<MediaKind, string> = { image: 'Image', video: 'Video', sound: 'Sound', text: 'Text', color: 'Colour', character: 'AI Character', spotlight: 'Spotlight', disco: 'Disco' };
+export const KIND_TAG: Record<MediaKind, string> = { image: 'IMG', video: 'VID', sound: 'SND', text: 'TXT', color: 'CLR', character: 'AIC', spotlight: 'SPT', disco: 'DSC' };
 
 const idNumber = (id: string) => Number(/^M-(\d+)$/i.exec(id.trim())?.[1] ?? NaN);
 export const formatId = (n: number) => `M-${String(n).padStart(3, '0')}`;

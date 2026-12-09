@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { buttonOutline, buttonOutlineCompact, buttonPrimary, fieldInput, fieldLabel, toolbarButtonWidth } from '@/lib/styles';
+import { buttonOutline, buttonOutlineCompact, fieldInput, fieldLabel, labelText, toolbarButtonWidth } from '@/lib/styles';
 import {
   allowPickedFolder,
   canPickRecordFolder,
@@ -10,8 +10,12 @@ import {
   listMicrophones,
   microphoneStream,
   pickRecordFolder,
-  RECORD_TAIL_MS,
+  boostedMicrophone,
+  MIC_GAIN_MAX_DB,
+  MIC_GAIN_MIN_DB,
   setRecordSettings,
+  startRecordingNow,
+  stopRecordingNow,
   useRecordSettings,
   useRecordStatus,
   type FolderCheck,
@@ -20,8 +24,8 @@ import {
 
 /**
  * The chat toolbar's Record conversation button, and its dialog: where the recordings go (a folder's
- * path pasted in, or a folder chosen), which microphone joins in, and recording on or off. On, every
- * conversation is recorded from its start to 5 seconds after its end (conversationRecorder.ts).
+ * path pasted in, or a folder chosen), which microphone joins in, and recording on or off. It records
+ * from Turn recording on to Turn recording off (conversationRecorder.ts).
  */
 export function RecordConversation() {
   const settings = useRecordSettings();
@@ -31,24 +35,23 @@ export function RecordConversation() {
   return (
     <>
       <button
-        onClick={() => setOpen(true)}
+        // While recording, a click stops it and saves it (no dialog); otherwise it opens the dialog.
+        onClick={() => (recording ? stopRecordingNow() : setOpen(true))}
         aria-pressed={settings.on}
-        aria-haspopup="dialog"
+        aria-haspopup={recording ? undefined : 'dialog'}
         data-record-conversation={recording ? 'recording' : settings.on ? 'on' : 'off'}
-        className={`inline-flex h-10 items-center gap-1.5 ${toolbarButtonWidth} ${buttonOutlineCompact} ${settings.on ? 'bg-ink text-paper hover:bg-paper hover:text-ink' : ''}`}
+        className={`inline-flex h-10 items-center gap-1.5 ${toolbarButtonWidth} ${buttonOutlineCompact} ${recording ? 'record-flash' : settings.on ? 'bg-ink text-paper hover:bg-paper hover:text-ink' : ''}`}
         title={
           recording
-            ? 'Recording this conversation — click for where it’s saved'
-            : settings.on
-              ? 'On: each conversation is recorded from its start to 5 seconds after it ends — click to change'
-              : 'Record each conversation (the chatbot’s voice, the studio’s sounds and a microphone) as one sound file — click to set up'
+            ? 'Recording now — click to stop and save it'
+            : 'Record the chatbot’s voice, the studio’s sounds and a microphone as a sound file — click to set up and start'
         }
       >
         <span
-          className={`h-2.5 w-2.5 shrink-0 rounded-full ${recording ? 'animate-pulse bg-[#dc2626]' : settings.on ? 'bg-[#dc2626]' : 'border border-current'}`}
+          className={`h-2.5 w-2.5 shrink-0 rounded-full ${recording ? 'bg-current' : settings.on ? 'bg-[#dc2626]' : 'border border-current'}`}
           aria-hidden="true"
         />
-        {recording ? 'Recording…' : 'Record conversation'}
+        {recording ? 'Recording' : 'Record conversation'}
       </button>
       {open && <RecordDialog onClose={() => setOpen(false)} />}
     </>
@@ -64,6 +67,9 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   const [mics, setMics] = useState<Microphone[] | null>(null);
   const meter = useRef<HTMLSpanElement>(null);
+  const meterRight = useRef<HTMLSpanElement>(null);
+  const meterGain = useRef<GainNode | null>(null);
+  const gainDb = settings.micGainDb;
 
   // This computer's microphones, by name.
   useEffect(() => {
@@ -87,7 +93,7 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
     let stream: MediaStream | null = null;
     let ctx: AudioContext | null = null;
     let frame = 0;
-    void microphoneStream(settings.micId)
+    void microphoneStream(settings.micId, true)
       .then((mic) => {
         if (gone) {
           mic.getTracks().forEach((t) => t.stop());
@@ -95,15 +101,24 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
         }
         stream = mic;
         ctx = new AudioContext();
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 1024;
-        ctx.createMediaStreamSource(mic).connect(analyser);
-        const data = new Float32Array(analyser.fftSize);
+        // As it will be recorded (after the gain), a bar for each side (a one-channel microphone moves both the same).
+        const { out, gain } = boostedMicrophone(ctx, mic, gainDb);
+        meterGain.current = gain;
+        const sides = ctx.createChannelSplitter(2);
+        out.connect(sides);
+        const bars = [meter, meterRight].map((bar, ch) => {
+          const analyser = ctx!.createAnalyser();
+          analyser.fftSize = 1024;
+          sides.connect(analyser, ch);
+          return { bar, analyser, data: new Float32Array(analyser.fftSize) };
+        });
         const tick = () => {
-          analyser.getFloatTimeDomainData(data);
-          let peak = 0;
-          for (const v of data) peak = Math.max(peak, Math.abs(v));
-          if (meter.current) meter.current.style.width = `${Math.min(100, Math.round(Math.sqrt(peak) * 100))}%`;
+          for (const { bar, analyser, data } of bars) {
+            analyser.getFloatTimeDomainData(data);
+            let peak = 0;
+            for (const v of data) peak = Math.max(peak, Math.abs(v));
+            if (bar.current) bar.current.style.width = `${Math.min(100, Math.round(Math.sqrt(peak) * 100))}%`;
+          }
           frame = requestAnimationFrame(tick);
         };
         tick();
@@ -113,11 +128,19 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
       });
     return () => {
       gone = true;
+      meterGain.current = null;
       cancelAnimationFrame(frame);
       stream?.getTracks().forEach((t) => t.stop());
       void ctx?.close().catch(() => undefined);
     };
+    // The gain is set when the microphone opens; the effect below moves it after that.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.micId]);
+  // The gain slider moves the meters at once.
+  useEffect(() => {
+    const g = meterGain.current;
+    if (g) g.gain.setTargetAtTime(10 ** (gainDb / 20), g.context.currentTime, 0.02);
+  }, [gainDb]);
 
   // The pasted path: checked on this computer, and kept if the folder is there.
   const applyPath = async () => {
@@ -154,7 +177,7 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
       setNote('The browser wasn’t allowed to save in that folder — choose it again.');
       return;
     }
-    setRecordSettings({ on: true });
+    startRecordingNow();
   };
 
   const ready = hasRecordFolder(settings);
@@ -169,9 +192,9 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <p className="font-body text-sm italic text-muted-ink">
-          Each conversation is saved as one MP3: the chatbot&rsquo;s voice, every sound the studio plays (timeline sounds,
-          video sound, music) and the microphone, mixed together. It starts when the conversation starts and stops{' '}
-          {RECORD_TAIL_MS / 1000} seconds after it ends.
+          Each recording is saved as two MP3s, &ldquo;&hellip; - Left&rdquo; and &ldquo;&hellip; - Right&rdquo;: the chatbot&rsquo;s voice, every
+          sound the studio plays (timeline sounds, video sound, music) and the microphone, mixed together. It starts when you click Turn recording on and stops, and is saved, when
+          you click Turn recording off.
         </p>
 
         <div className="flex flex-col gap-1.5">
@@ -235,12 +258,62 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
             </select>
           </label>
           {settings.micId !== 'none' && (
-            <div className="flex items-center gap-2">
-              <span className="h-2 flex-1 border border-ink bg-paper" role="img" aria-label="Microphone level">
-                <span ref={meter} className="block h-full w-0 bg-[#15803d]" />
+            <div className="flex flex-col gap-1">
+              {(
+                [
+                  ['L', 'Left', meter],
+                  ['R', 'Right', meterRight],
+                ] as const
+              ).map(([letter, side, ref]) => (
+                <div key={letter} className="flex items-center gap-2">
+                  <span className="w-3 font-body text-xs font-bold text-ink" aria-hidden="true">
+                    {letter}
+                  </span>
+                  <span className="h-2 flex-1 border border-ink bg-paper" role="img" aria-label={`Microphone level, ${side.toLowerCase()} side`}>
+                    <span ref={ref} className="block h-full w-0 bg-[#15803d]" />
+                  </span>
+                </div>
+              ))}
+              <span className="font-body text-xs text-muted-ink">
+                Speak into each microphone: only its own bar should move. Loud speech should reach about three quarters.
               </span>
-              <span className="font-body text-xs text-muted-ink">Speak: the bar should move</span>
             </div>
+          )}
+          {settings.micId !== 'none' && (
+            <label className={`flex flex-col gap-1.5 ${fieldLabel}`}>
+              <span className="flex items-center justify-between">
+                Microphone gain
+                <span className="font-body text-sm normal-case tracking-normal text-ink" data-record-mic-gain>
+                  {gainDb > 0 ? '+' : ''}
+                  {gainDb} dB
+                </span>
+              </span>
+              <span className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={MIC_GAIN_MIN_DB}
+                  max={MIC_GAIN_MAX_DB}
+                  step={1}
+                  value={gainDb}
+                  onChange={(e) => setRecordSettings({ micGainDb: Number(e.target.value) })}
+                  className="flex-1 accent-[#15803d]"
+                  aria-label="Microphone gain in decibels"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRecordSettings({ micGainDb: 0 })}
+                  disabled={gainDb === 0}
+                  className={buttonOutlineCompact}
+                  title="Back to the microphone as it comes in (0 dB)"
+                >
+                  Reset
+                </button>
+              </span>
+              <span className="font-body text-xs normal-case italic tracking-normal text-muted-ink">
+                Raises (or lowers) only the microphone, in both files, and works while recording. A limiter stops the loudest
+                moments from distorting.
+              </span>
+            </label>
           )}
           <p className="font-body text-xs italic text-muted-ink">
             A microphone in the room also hears the room&rsquo;s speakers, so the voice and sounds are in the recording
@@ -266,15 +339,22 @@ function RecordDialog({ onClose }: { onClose: () => void }) {
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink pt-3">
           {settings.on ? (
-            <button onClick={() => setRecordSettings({ on: false })} className={buttonOutline}>
+            <button onClick={stopRecordingNow} className={buttonOutline}>
               Turn recording off
             </button>
           ) : (
-            <button onClick={() => void turnOn()} disabled={!ready} className={buttonPrimary} title={ready ? undefined : 'Give it a folder first'}>
+            <button
+              onClick={() => void turnOn()}
+              disabled={!ready}
+              className={`border-2 border-[#15803d] bg-[#15803d] px-4 py-2 ${labelText} text-white transition-colors duration-100 hover:border-[#166534] hover:bg-[#166534] disabled:cursor-not-allowed disabled:border-hair disabled:bg-hair disabled:text-muted-ink`}
+              title={ready ? 'Start recording now' : 'Give it a folder first'}
+            >
               Turn recording on
             </button>
           )}
-          <span className="font-body text-sm text-ink">{settings.on ? 'Recording is on for every conversation.' : 'Recording is off.'}</span>
+          <span className="font-body text-sm text-ink">
+            {settings.on ? 'Recording now. Turn it off to stop and save.' : 'Recording is off.'}
+          </span>
           <button onClick={onClose} className={buttonOutline}>
             Done
           </button>

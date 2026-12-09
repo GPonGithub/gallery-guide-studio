@@ -39,8 +39,9 @@ export default function ShowOrb({ value, td }: { value: string; td: string | nul
       };
       socket.onmessage = (e) => {
         try {
-          const m = JSON.parse(String(e.data)) as Partial<VoiceReading> & { type?: string };
-          if (m.type !== 'voice') return;
+          const m = JSON.parse(String(e.data)) as Partial<VoiceReading> & { type?: string; action?: string };
+          // Disco's pulses come the same way (disco.ts): not the voice.
+          if (m.type !== 'voice' || (m.action && m.action !== 'level')) return;
           heard.current = {
             r: { level: m.level ?? 0, low: m.low ?? 0, mid: m.mid ?? 0, high: m.high ?? 0 },
             at: performance.now(),

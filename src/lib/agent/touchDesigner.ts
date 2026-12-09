@@ -1,5 +1,6 @@
 'use client';
 
+import { centreKey } from './spotlightCentre';
 import { characterColor, characterLook } from './characterLook';
 import { useSyncExternalStore } from 'react';
 import { isMade, type MediaAsset } from './media';
@@ -347,15 +348,26 @@ export const visualMessage = (
   // An AI character: TouchDesigner shows this app's character page (a Web Render TOP). The spotlight
   // (Scene 0's circle) is a page of this app too, shown the same way.
   ...(asset.kind === 'character' && { url: characterUrl(asset.value ?? '') }),
-  ...(asset.kind === 'spotlight' && { url: spotlightUrl(asset.value) }),
-  kind: asset.kind === 'spotlight' ? 'character' : asset.kind,
+  // Its centre's brightness is this area's own (centreKey): each ring follows its own bar's slider.
+  ...(asset.kind === 'spotlight' && { url: spotlightUrl(asset.value, centreKey(asset.id, area)) }),
+  // Disco: its page, told which area it is (each beat's pulses name their areas) and its settings.
+  ...(asset.kind === 'disco' && { url: discoUrl(asset.value ?? '', area) }),
+  kind: asset.kind === 'spotlight' || asset.kind === 'disco' ? 'character' : asset.kind,
   loop,
 });
 
-/** The page TouchDesigner shows for the spotlight circle (SpotlightCircle). */
-export function spotlightUrl(value?: string): string {
+/** The page TouchDesigner shows for Disco in one area: it hears the pulses through the receiver (disco.ts). */
+export function discoUrl(value: string, area: number): string {
   if (typeof window === 'undefined') return '';
-  return `${window.location.origin}/spotlight/show${value === 'ring' ? '?style=ring' : ''}`;
+  const q = new URLSearchParams({ td: tdSettings().address.trim(), area: String(area), s: value });
+  return `${window.location.origin}/disco/show?${q}`;
+}
+
+/** The page TouchDesigner shows for the spotlight circle (SpotlightCircle). */
+export function spotlightUrl(value?: string, id?: string): string {
+  if (typeof window === 'undefined') return '';
+  const query = new URLSearchParams({ ...(id && { id }), ...(value === 'ring' && { style: 'ring' }) }).toString();
+  return `${window.location.origin}/spotlight/show${query ? `?${query}` : ''}`;
 }
 
 /**

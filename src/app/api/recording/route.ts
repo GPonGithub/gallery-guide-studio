@@ -13,8 +13,9 @@ export const maxDuration = 300;
 // Record conversation (lib/agent/conversationRecorder.ts): the browser sends a conversation's recording
 // as it made it (WebM / Opus); ffmpeg on this computer turns it into an MP3. With a folder (x-folder, a
 // path on this computer that was pasted into the dialog) the MP3 is written there and its path comes
-// back; without one the MP3 itself comes back, for the browser to save. x-action: check only says
-// whether the folder is there. Only when the app runs on this computer, only from the app's own page,
+// back; without one the MP3 itself comes back, for the browser to save. x-channel: left or right makes
+// it just that side, as a one-channel MP3 (Separate left and right: the browser sends the recording
+// twice). x-action: check only says whether the folder is there. Only when the app runs on this computer, only from the app's own page,
 // and it writes nothing but that one sound file, into a folder that already exists.
 
 const LARGEST = 2 * 1024 ** 3; // 2 GB
@@ -100,8 +101,11 @@ export async function POST(req: Request) {
     let sound: Buffer;
     let ext = 'mp3';
     let converted = true;
+    // x-channel: left / right — just that side of the stereo recording, as a one-channel MP3.
+    const channel = req.headers.get('x-channel');
+    const side = channel === 'left' ? ['-af', 'pan=mono|c0=c0', '-ac', '1'] : channel === 'right' ? ['-af', 'pan=mono|c0=c1', '-ac', '1'] : ['-ac', '2'];
     try {
-      sound = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', input, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-f', 'mp3', 'pipe:1']);
+      sound = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', input, '-vn', ...side, '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '48000', '-f', 'mp3', 'pipe:1']);
     } catch (err) {
       // No ffmpeg on this computer: the recording is kept as the browser made it.
       console.warn(`[recording] not converted: ${err instanceof Error ? err.message : err}`);

@@ -6,6 +6,7 @@ import type { ActionKind, ActionTiming, EveryWhen, MediaAsset } from './media';
 import { reversedSound } from './audioReverse';
 import { soundsHere, tdLevels, tdSound, tdSoundLoop, tdSoundPan, tdSoundVolume } from './touchDesigner';
 import { voiceAnalyser } from './voiceLevel';
+import { musicAnalyser } from './musicLevel';
 import { recordTap } from './recordTap';
 import { masterOutput } from './masterVolume';
 import {
@@ -16,7 +17,6 @@ import {
   pathOf,
   soundPan,
   soundPath,
-  speakerGains,
   stereoGains,
   type Pan,
   type PanPoint,
@@ -184,7 +184,9 @@ function relevel() {
   for (const own of owns.values()) {
     if (!own.speakers) continue;
     const levels = outputs === 4 ? browserChannelLevels(own.pan) : [...stereoGains(own.pan), 0, 0];
-    own.speakers.forEach((g, i) => (g.gain.value = levels[i]));
+    // TouchDesigner plays the sounds: silent at the speakers here, but still heard by Disco (above).
+    const here = soundsHere() ? 1 : 0;
+    own.speakers.forEach((g, i) => (g.gain.value = levels[i] * here));
   }
 }
 
@@ -396,6 +398,7 @@ function boost(audio: HTMLAudioElement) {
         return g;
       });
       context.createMediaElementSource(audio).connect(gain);
+      gain.connect(musicAnalyser(context)); // Disco listens here, before the speakers (disco.ts)
       merger.connect(limiterOf(context));
       own.gain = gain;
     } catch {
@@ -406,7 +409,10 @@ function boost(audio: HTMLAudioElement) {
   if (own.gain) own.gain.gain.value = Math.max(1, own.volume);
   if (own.speakers) {
     const levels = outputs === 4 ? browserChannelLevels(own.pan) : [...stereoGains(own.pan), 0, 0];
-    own.speakers.forEach((g, i) => (g.gain.value = levels[i]));
+    // TouchDesigner plays the sounds: silent at the speakers here (as in relevel), or every sound is
+    // heard twice — TouchDesigner's and this unmuted copy kept for Disco (2026-12-08).
+    const here = soundsHere() ? 1 : 0;
+    own.speakers.forEach((g, i) => (g.gain.value = levels[i] * here));
   }
 }
 
@@ -437,7 +443,7 @@ function sendPan(assetId: string, p: Pan, force = false) {
     if (still || now - last.at < TD_PAN_MS) return;
   }
   sentPan.set(assetId, { pan: p, at: now });
-  tdSoundPan(assetId, speakerGains(p));
+  tdSoundPan(assetId, browserChannelLevels(p));
 }
 
 /**
@@ -559,8 +565,9 @@ function follow(audio: HTMLAudioElement, assetId: string, volume: number, fade =
   watchPaths();
   audio.volume = playerVolume(audio);
   if (fade > 0) fadeTo(audio, 1, fade);
-  // Silent here (still timing the sound) when TouchDesigner plays the sounds.
-  audio.muted = !soundsHere();
+  // Silent here (still timing the sound) when TouchDesigner plays the sounds: through Web Audio, by its
+  // speaker levels (boost), so Disco still hears it; without Web Audio, muted.
+  audio.muted = !soundsHere() && !owns.get(audio)?.speakers;
   sounding.set(audio, null);
 }
 
@@ -593,6 +600,18 @@ export function duckSounds(talking: boolean) {
 const loops = new Set<{ audio: HTMLAudioElement; stop: () => void; bridge?: boolean }>();
 
 /**
+ * The spotlight bridge is on (spotlight.ts): no sound of the open scene may start — not a marker moved to
+ * another stage, a conversation cue, or a scene's button sound — only Scene 0's (2026-12-08: moving the
+ * marker played the scene's sounds under the spotlight). Set from the press that turns it on until Scene 0
+ * has faded out, when the marker's sounds fade in with its pictures (replayMarker).
+ */
+let sceneSoundsHeld = false;
+export function holdSceneSounds(held: boolean) {
+  sceneSoundsHeld = held;
+}
+export const sceneSoundsAreHeld = () => sceneSoundsHeld;
+
+/**
  * Starts a sound looping until stopSounds/stopLoops — for "throughout the
  * scene" actions. Rejects if it can't be played.
  */
@@ -610,7 +629,10 @@ export async function startLoop(
   if (!(await allowed(folder, ask))) {
     throw new Error('The browser needs permission to read the media folder — open the Media Library and click Allow.');
   }
-  const url = URL.createObjectURL(await openMediaFile(folder, asset.path));
+  const file = await openMediaFile(folder, asset.path);
+  // The spotlight is on: the open scene's sounds wait (checked once the file is read, in case it came on meanwhile).
+  if (!from && sceneSoundsHeld) return;
+  const url = URL.createObjectURL(file);
   const audio = new Audio(url);
   audio.loop = true;
   follow(audio, asset.id, volume, fade, from);
@@ -637,7 +659,7 @@ export async function startLoop(
   loops.add(loop);
   playing.add(entry);
   changed();
-  tdSound('play', asset, true, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
+  tdSound('play', asset, true, clampSoundVolume(volume), browserChannelLevels(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
   try {
     await audio.play();
   } catch (err) {
@@ -682,8 +704,16 @@ const asked = new Set<string>();
 export function markAskedFor(assetId: string) {
   asked.add(assetId);
 }
-/** A sound someone asked for is playing now (see markAskedFor). */
-export const oneOffSoundPlaying = () => [...playing].some((p) => asked.has(p.assetId));
+/**
+ * Another scene opening: its IDs are another library's (M-029 is the dance music in one scene and a video
+ * in the next), so what was asked for before means nothing there (2026-12-03: an old ID left here switched
+ * the open mic off when the next scene's own file with that ID started).
+ */
+export function clearAskedFor() {
+  asked.clear();
+}
+/** A sound someone asked for is playing now (see markAskedFor) — the open scene's own, never Scene 0's (the bridge). */
+export const oneOffSoundPlaying = () => [...playing].some((p) => !p.bridge && asked.has(p.assetId));
 
 /** Stops every sound someone asked for (the music), eased out over `fade` seconds; the scene's own sounds play on. Says whether any was playing. */
 export function stopOneOffSounds(fade = 0): boolean {
@@ -780,6 +810,8 @@ export async function playSound(
     throw new Error('The browser needs permission to read the media folder — open the Media Library and click Allow.');
   }
   const file = await openMediaFile(folder, asset.path);
+  // The spotlight is on: the open scene's sounds wait (checked once the file is read, in case it came on meanwhile).
+  if (!from && sceneSoundsHeld) return 'stopped';
   const url = URL.createObjectURL(reverse ? await reversedSound(file) : file);
   const audio = new Audio(url);
   follow(audio, asset.id, volume, fade, from);
@@ -823,7 +855,7 @@ export async function playSound(
     playing.add(entry);
     changed();
     if (!reverse)
-      tdSound('play', asset, false, clampSoundVolume(volume), speakerGains(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
+      tdSound('play', asset, false, clampSoundVolume(volume), browserChannelLevels(livePan(asset.id) ?? panOf(asset.id)), fade, from?.folder);
     audio.play().catch((err: unknown) => finish(err ?? new Error('couldn’t start')));
   });
 }

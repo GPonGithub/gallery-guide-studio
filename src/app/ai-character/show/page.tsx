@@ -24,6 +24,8 @@ export default async function AiCharacterShow({
   return (
     <main className={`h-screen w-screen overflow-hidden ${clear ? 'bg-transparent' : 'bg-black'}`}>
       {/* The page itself see-through too: no paper colour or texture behind the phone. */}
+      {/* No Next.js development badge (the small dot in the corner) over the projection. */}
+      <style>{'nextjs-portal{display:none!important}'}</style>
       {clear && <style>{'html,body{background:transparent!important}body::before{display:none!important}'}</style>}
       <ShowOrb value={characterValue(phone ? 'phone' : 'orb', color)} td={td} />
     </main>

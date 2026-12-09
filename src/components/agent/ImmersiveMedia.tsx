@@ -1,5 +1,8 @@
 'use client';
 
+import { DiscoPreview } from './DiscoPulse';
+import DiscoSettingsPanel from './DiscoSettingsPanel';
+import { DISCO_DEFAULTS, discoValue } from '@/lib/agent/discoLook';
 import { masterLevel, onMasterChange } from '@/lib/agent/masterVolume';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CollapsiblePanel } from './CollapsiblePanel';
@@ -43,7 +46,7 @@ import {
   isStill,
 } from '@/lib/agent/media';
 import { isSoundPlaying, onSoundsChange, playSound, stopSounds } from '@/lib/agent/mediaPlayback';
-import { areasOf, areasText, hideVisual, showVisual, useShowing } from '@/lib/agent/mediaShow';
+import { areasOf, areasText, hideVisual, setShownDiscoValue, showVisual, useShowing } from '@/lib/agent/mediaShow';
 import {
   allowed,
   canPickFolder,
@@ -376,6 +379,8 @@ export function ImmersiveMedia({
             ? 'AI Phone'
             : making === 'ring'
               ? 'Spotlight ring'
+              : making === 'disco'
+              ? 'Disco'
               : kind === 'character'
               ? 'AI Character'
               : value),
@@ -401,6 +406,8 @@ export function ImmersiveMedia({
     };
     setLibrary(next);
     await saveLibrary(next, mediaKey);
+    // A Disco already up in the room takes its new settings now.
+    if (asset.kind === 'disco') setShownDiscoValue(asset.id, value);
   };
   /** Deletes a text or colour item, and its connections (with their bars) — the room takes it down. */
   const removeMade = async (asset: MediaAsset) => {
@@ -1108,6 +1115,19 @@ function MediaList({
                     </>
                   )}
                 </p>
+                {a.kind === 'disco' && (
+                  <details className="font-body text-xs">
+                    <summary className="cursor-pointer font-label text-[10px] uppercase tracking-wide text-muted-ink">
+                      Settings
+                    </summary>
+                    <div className="mt-1.5">
+                      <DiscoSettingsPanel value={a.value ?? ''} onChange={(v) => onMadeValue(a, v)} />
+                    </div>
+                    <p className="mt-1 text-[11px] italic text-muted-ink">
+                      Changes reach the room straight away, in the studio and in TouchDesigner.
+                    </p>
+                  </details>
+                )}
                 {a.kind === 'character' && (
                   <CharacterColour
                     value={characterColor(a.value) ?? ''}
@@ -1883,11 +1903,19 @@ function InScene({ used }: { used: boolean }) {
 
 /** A text or colour item's thumbnail: the words, white on black, or the colour itself — as the room shows it. */
 function MadeThumbnail({ asset }: { asset: MediaAsset }) {
+  if (asset.kind === 'disco') {
+    // Its settings, pulsing to pretend beats (the room's own pulse with the music).
+    return (
+      <span className="block aspect-video w-[176px] shrink-0 overflow-hidden border border-ink bg-black">
+        <DiscoPreview value={asset.value} />
+      </span>
+    );
+  }
   if (asset.kind === 'spotlight') {
     // Scene 0's spotlight (circle or ring), live (slowly breathing), as the room shows it.
     return (
       <span className="block aspect-video w-[176px] shrink-0 overflow-hidden border border-ink bg-black">
-        <SpotlightCircle ring={isRingSpotlight(asset.value)} />
+        <SpotlightCircle ring={isRingSpotlight(asset.value)} id={asset.id} />
       </span>
     );
   }
@@ -1958,13 +1986,14 @@ function CharacterColour({ value, onChange }: { value: string; onChange: (value:
  * What + Make offers: an AI phone is an AI character on a phone's screen (kind 'character'); a spotlight
  * ring is the spotlight with a dark centre (kind 'spotlight', value 'ring').
  */
-type MadeKind = 'text' | 'color' | 'character' | 'phone' | 'ring';
+type MadeKind = 'text' | 'color' | 'character' | 'phone' | 'ring' | 'disco';
 const MAKE_LABEL: Record<MadeKind, string> = {
   text: 'Text',
   color: 'Colour',
   character: 'AI Character',
   phone: 'AI Phone',
   ring: 'Spotlight ring',
+  disco: 'Disco',
 };
 /** Grey and white squares behind a see-through item: where it's transparent. */
 const CHECKERBOARD = 'bg-[conic-gradient(#d4d4d4_25%,#fff_0_50%,#d4d4d4_0_75%,#fff_0)] bg-[length:16px_16px]';
@@ -1977,16 +2006,16 @@ function MakeItem({ onAdd }: { onAdd: (kind: MadeKind, name: string, value: stri
   const open = (kind: MadeKind) => {
     setMaking(making === kind ? null : kind);
     setName('');
-    setValue(kind === 'color' ? '#0b1d36' : '');
+    setValue(kind === 'color' ? '#0b1d36' : kind === 'disco' ? discoValue(DISCO_DEFAULTS) : '');
   };
   const small = 'border border-ink px-2.5 py-1 font-label text-[10px] uppercase tracking-wide';
   const ready =
-    making === 'character' || making === 'phone' || making === 'ring' ? true : making === 'color' ? /^#[0-9a-f]{6}$/i.test(value) : value.trim() !== '';
+    making === 'character' || making === 'phone' || making === 'ring' || making === 'disco' ? true : making === 'color' ? /^#[0-9a-f]{6}$/i.test(value) : value.trim() !== '';
   return (
     <div className="flex flex-col gap-1.5" data-tour="media-make">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-label text-[10px] uppercase tracking-wide text-muted-ink">Make</span>
-        {(['text', 'color', 'character', 'phone', 'ring'] as const).map((k) => (
+        {(['text', 'color', 'character', 'phone', 'ring', 'disco'] as const).map((k) => (
           <button
             key={k}
             onClick={() => open(k)}
@@ -2011,12 +2040,27 @@ function MakeItem({ onAdd }: { onAdd: (kind: MadeKind, name: string, value: stri
                     ? 'Name, e.g. Maya on the phone'
                   : making === 'ring'
                     ? 'Name, e.g. Spotlight ring'
+                  : making === 'disco'
+                    ? 'Name, e.g. Party lights'
                   : 'Name, e.g. Night blue'
             }
             aria-label="Name"
             className="border border-ink bg-paper px-2 py-1 font-body text-xs text-ink"
           />
-          {making === 'ring' ? (
+          {making === 'disco' ? (
+            <span className="flex flex-col gap-2">
+              <span className="flex items-stretch gap-2">
+                <span className="block aspect-video w-[140px] shrink-0 overflow-hidden border border-ink bg-black">
+                  <DiscoPreview value={value} />
+                </span>
+                <span className="flex flex-col justify-center gap-1 font-body text-[11px] text-muted-ink">
+                  Solid bright colours pulsing with the music, a different area each beat. Put it on every area that
+                  should join in (any zone); it stays dark until music plays. The preview pretends the music.
+                </span>
+              </span>
+              <DiscoSettingsPanel value={value} onChange={setValue} />
+            </span>
+          ) : making === 'ring' ? (
             <span className="flex items-stretch gap-2">
               <span className="block aspect-video w-[140px] shrink-0 overflow-hidden border border-ink bg-black">
                 <SpotlightCircle ring />

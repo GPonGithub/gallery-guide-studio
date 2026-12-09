@@ -22,9 +22,9 @@ export function sortStages(stages: Stage[]): Stage[] {
   });
 }
 
-/** RULE: conversations start at the lowest stage code. */
+/** RULE: conversations start at the lowest stage code (never a narrator stage: the timeline's alone). */
 export function startStage(flow: AgentFlow): Stage | null {
-  return sortStages(flow.stages)[0] ?? null;
+  return sortStages(flow.stages).find((s) => !s.narrator) ?? null;
 }
 
 export function findStage(flow: AgentFlow, code: string): Stage | undefined {

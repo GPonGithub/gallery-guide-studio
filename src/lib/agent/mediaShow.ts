@@ -1,5 +1,6 @@
 'use client';
 
+import { centreKey, publishSpotlightCentre } from './spotlightCentre';
 import { useSyncExternalStore } from 'react';
 import type { ActionKind, ActionTiming, EveryWhen, MediaAsset } from './media';
 import {
@@ -44,7 +45,7 @@ export type Shown = {
   name: string;
   /** Its path inside the media folder (the Media tab's column C) — what TouchDesigner opens. */
   path: string;
-  kind: 'image' | 'video' | 'text' | 'color' | 'character' | 'spotlight';
+  kind: 'image' | 'video' | 'text' | 'color' | 'character' | 'spotlight' | 'disco';
   /** The file itself (an object URL); empty for a text or colour, which have no file. */
   url: string;
   /** A text's words, a colour's hex colour, or an AI character's colour (empty = spectrum). */
@@ -64,9 +65,9 @@ export type Shown = {
 };
 
 /** The fades and brightness of a connection's bar on one area: the bars playing it now (`bars`), else any on that area. */
-const fadesOf = (link: MediaLink, area: number, bars?: TimelineBar[]) => {
+const fadesOf = (link: MediaLink, area: number, bars?: TimelineBar[], stage?: string | null) => {
   const bar = (bars ?? barsOf(link)).find((b) => areaOfTrack(b.track) === area);
-  return { fadeIn: fadeInSeconds(bar), fadeOut: fadeOutSeconds(bar), brightness: brightnessOf(bar) };
+  return { fadeIn: fadeInSeconds(bar), fadeOut: fadeOutSeconds(bar), brightness: brightnessOf(bar, stage) };
 };
 
 /**
@@ -79,6 +80,23 @@ export function setShownBrightness(assetId: string, area: number, brightness: nu
     if (s.assetId !== assetId || s.area !== area || (s.brightness ?? 1) === brightness) return s;
     any = true;
     const next = { ...s, brightness };
+    markBrightnessOnly(next, s);
+    return next;
+  });
+  if (any) changed();
+}
+
+/**
+ * A Disco item's settings changed in the library: where it's showing it takes them straight away — the
+ * studio's engine (disco.ts) and, through it, the pages in TouchDesigner's areas — without being put up again.
+ */
+export function setShownDiscoValue(assetId: string, value: string) {
+  let any = false;
+  showing = showing.map((s) => {
+    if (s.assetId !== assetId || s.kind !== 'disco' || s.value === value) return s;
+    any = true;
+    const next = { ...s, value };
+    // Not sent to TouchDesigner as a new item (that would reload its page): disco.ts tells the page instead.
     markBrightnessOnly(next, s);
     return next;
   });
@@ -125,6 +143,8 @@ export type PlannedMedia = {
   bars?: TimelineBar[];
   /** Only these areas change: the file stays wherever else it's up (the marker's area-by-area changes). */
   only?: boolean;
+  /** The marker's stage: a bar's brightness may be its own there (brightnessAt). */
+  stage?: string | null;
 };
 
 /** The areas a connection shows in: its bars' tracks (duplicated bars put it on several screens; area 1 until it has a bar). */
@@ -253,8 +273,14 @@ export async function showVisual(media: PlannedMedia, ask = false): Promise<void
   const { asset, link, areas } = media;
   const kind = asset.kind;
   if (kind === 'sound') return;
-  if (kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight') {
+  if (kind === 'text' || kind === 'color' || kind === 'character' || kind === 'spotlight' || kind === 'disco') {
     // Made in the app: nothing to open — its words or colour are drawn as they are.
+    // A spotlight's white centre: each area's own, from the bar playing there now (centreKey).
+    if (kind === 'spotlight')
+      for (const area of areas) {
+        const bar = (media.bars ?? barsOf(link)).find((b) => areaOfTrack(b.track) === area);
+        publishSpotlightCentre(centreKey(asset.id, area), bar?.centre);
+      }
     put(
       media,
       areas.map((area) => ({
@@ -268,7 +294,7 @@ export async function showVisual(media: PlannedMedia, ask = false): Promise<void
         loop: false,
         action: link.action,
         place: placeOf(link, area),
-        ...fadesOf(link, area, media.bars),
+        ...fadesOf(link, area, media.bars, media.stage),
       })),
     );
     return;
@@ -292,7 +318,7 @@ export async function showVisual(media: PlannedMedia, ask = false): Promise<void
     loop: loopOf(link),
     action: link.action,
     place: placeOf(link, area),
-    ...fadesOf(link, area, media.bars),
+    ...fadesOf(link, area, media.bars, media.stage),
   }));
   put(media, next);
 }

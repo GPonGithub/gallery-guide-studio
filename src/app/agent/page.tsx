@@ -1,7 +1,9 @@
 'use client';
 
 // First: splits this browser's storage by student team before anything reads it (see lib/team.ts).
+import { micLog } from '@/lib/agent/micLog';
 import '@/lib/team';
+import { currentTeam } from '@/lib/team';
 import { noCopy } from '@/lib/noCopy';
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { DesignPanel, type SheetImportOutcome, type SheetSync } from '@/components/agent/DesignPanel';
@@ -16,7 +18,7 @@ import { SoundControls } from '@/components/agent/SoundControls';
 import { setVolumeScene } from '@/lib/agent/masterVolume';
 import { MusicPanel } from '@/components/agent/MusicPanel';
 import { RecordConversation } from '@/components/agent/RecordConversation';
-import { beginRecording, endRecording, useRecordSettings } from '@/lib/agent/conversationRecorder';
+import { endRecording, setRecordingLabel } from '@/lib/agent/conversationRecorder';
 import { OnboardingTour } from '@/components/agent/OnboardingTour';
 import { SceneButtons } from '@/components/agent/SceneButtons';
 import { TeamToggle } from '@/components/agent/TeamToggle';
@@ -33,6 +35,8 @@ import { send as sendToTD, setSceneZeroOpen } from '@/lib/agent/touchDesigner';
 import { isPress, useMqttMessages } from '@/lib/agent/mqttEvents';
 import { BRIDGE_FADE_OUT, bridgeOn, toggleBridge } from '@/lib/agent/spotlight';
 import { ensureSceneZero, isOldSpotlight, isSceneZero, spotlightNumber } from '@/lib/agent/sceneZero';
+import { repairStaleBars } from '@/lib/agent/staleBarRepair';
+import { fixEdScenes } from '@/lib/agent/edSceneFix';
 import { playButtonSound } from '@/lib/agent/buttonSounds';
 import { dualSpeakers, judgeHeard, lastIgnored, markSpeechStart, personLabel, setSceneTextSource, usePersonTalking } from '@/lib/agent/dualMic';
 import { MEDIA_TOUR_STEPS, mediaTourActions } from '@/components/agent/mediaTour';
@@ -58,6 +62,7 @@ import {
   oneOffSoundPlaying,
   stopOneOffSounds,
   markAskedFor,
+  clearAskedFor,
   STOP_MUSIC,
   onSoundsChange,
   setSoundLevels,
@@ -65,7 +70,7 @@ import {
   setVoiceVolume,
   type PlannedSound,
 } from '@/lib/agent/mediaPlayback';
-import { clearVisuals, dropUnbacked, everyVisuals, hideOtherVisuals, hideVisual, isShowing, sceneMedia, showVisual, type PlannedMedia } from '@/lib/agent/mediaShow';
+import { areasShowing, clearVisuals, dropUnbacked, everyVisuals, hideOtherVisuals, hideVisual, isShowing, sceneMedia, showVisual, type PlannedMedia } from '@/lib/agent/mediaShow';
 import {
   currentMediaLinks,
   controlsOf,
@@ -77,6 +82,8 @@ import {
   mediaLinksLoaded,
   redoMediaLinks,
   restoreTimeline,
+  followStages,
+  forgetMediaHistory,
   timelineOf,
   undoMediaLinks,
   updateMediaLinks,
@@ -117,6 +124,7 @@ import {
 import { compareSceneNumbers, type SheetScene } from '@/lib/agent/sheetScenes';
 import { setSceneLabel } from '@/lib/agent/sceneLabel';
 import { startChatbotVoice } from '@/lib/agent/chatbotVoice';
+import { startDisco } from '@/lib/agent/disco';
 import { displayLabel, isScriptUrl } from '@/lib/agent/sheetScript';
 import {
   clearMemory,
@@ -202,6 +210,8 @@ type Saved = {
   savedTimeline?: string | null;
   /** The agent's voice volume, 0–3 (1 = 100%, as ElevenLabs made it). Missing = 1. */
   voiceVolume?: number;
+  /** The voice's volume for each stage of the open scene, by stage code (missing = voiceVolume). */
+  stageVolumes?: Record<string, number>;
   /** Open mic: seconds of quiet before what was said is sent. */
   pauseSeconds: number;
   /** Open mic: the caller can talk over the agent to interrupt it (the mic keeps listening while it speaks). */
@@ -309,6 +319,8 @@ const voiceOf = (s: Saved): ProjectVoice => ({
   activeVoice: s.activeVoice,
   voiceSettings: s.voiceSettings,
   expressive: s.voiceExpressive,
+  volume: s.voiceVolume ?? 1,
+  stageVolumes: s.stageVolumes ?? {},
 });
 const musicOf = (s: Saved): ProjectMusic | null =>
   s.musicTrack ? { ...s.musicTrack, volume: s.musicVolume, dip: s.musicDip } : null;
@@ -474,6 +486,10 @@ export default function AgentStudioPage() {
   const [saved, setSaved] = useState<Saved | null>(null);
   // Every scene's media connections — the open scene's are its timeline, which is saved with it.
   const mediaLinks = useMediaLinks();
+  // One-time repair (2026-12-08): bars on stage codes their scene no longer has get real start and end stages.
+  useEffect(() => {
+    void repairStaleBars().catch(() => {});
+  }, []);
   const [selected, setSelected] = useState<string>('master');
   const [keysOpen, setKeysOpen] = useState(false);
   // The inspector starts tucked away; its edge tab slides it out and back.
@@ -630,6 +646,13 @@ export default function AgentStudioPage() {
   const START_BUTTON = 'sb-03';
   const SCENE_SWITCH = 'w4-01';
   const BRIDGE_DEVICE = 'w4-02';
+  // The open mic sends words it was still waiting on when it's switched off (OpenMic's flush). Not when the
+  // conversation is being stopped or started again, or a song cut it off (its lyrics): those say so here.
+  const holdFlushRef = useRef<{ until: number; why: string } | null>(null);
+  const micOff = (why: string, keepWords = false) => {
+    micLog(`switched off: ${why}`);
+    if (!keepWords) holdFlushRef.current = { until: performance.now() + 2000, why };
+  };
   useMqttMessages((message) => {
     // (Runs on a later message, so everything it uses below is declared by then.)
     const soundProblem = (err: unknown) =>
@@ -652,6 +675,7 @@ export default function AgentStudioPage() {
       earlyTurnRef.current = null;
       setBusy(false);
       recognitionRef.current?.stop();
+      if (openMicOn) micOff('the start/stop button stopped the conversation');
       setOpenMicOn(false);
       restart();
       // After restart: it stops every sound, which would cut this one off.
@@ -659,6 +683,7 @@ export default function AgentStudioPage() {
     };
     const toggleOpenMic = () => {
       const on = !openMicOn;
+      if (!on) micOff(`the room's mic button (${message.topic})`, true);
       if (on) {
         recognitionRef.current?.stop();
         setError(null);
@@ -682,6 +707,7 @@ export default function AgentStudioPage() {
           earlyTurnRef.current = null;
           setBusy(false);
           recognitionRef.current?.stop();
+          if (openMicOn) micOff('the spotlight bridge (W4-02 button 1) stopped the conversation');
           setOpenMicOn(false);
           restart();
         } else {
@@ -735,6 +761,7 @@ export default function AgentStudioPage() {
   const [listening, setListening] = useState(false);
   // A chatbot showing from the timeline places the voice in the room, at its bar's volume.
   useEffect(() => startChatbotVoice(), []);
+  useEffect(() => startDisco(), []);
   // The scene label on the wall (zone 1 · area 2): mic on or off, the scene's number and title.
   const labelNumber = saved?.sceneSheet?.number ?? '';
   const labelTitle = saved?.projectName ?? '';
@@ -748,12 +775,15 @@ export default function AgentStudioPage() {
   const markerStage = useMarkerStage();
   const liveStageCode = session ? (session.ended ? 'END' : session.stageCode) : '';
   const labelSeen = useRef({ marker: markerStage, live: liveStageCode, current: liveStageCode });
+  // The stage the room is on (as the wall label shows it), for the voice volume kept per stage.
+  const [roomStage, setRoomStage] = useState(liveStageCode);
   useEffect(() => {
     const seen = labelSeen.current;
     if (liveStageCode !== seen.live) seen.current = liveStageCode;
     if (markerStage && markerStage !== seen.marker) seen.current = markerStage;
     seen.live = liveStageCode;
     seen.marker = markerStage;
+    setRoomStage(seen.current);
     setSceneLabel({
       micOn: openMicOn || listening,
       number: labelNumber,
@@ -782,7 +812,11 @@ export default function AgentStudioPage() {
   }, [sceneVoice]);
 
   // The voice's volume (Voice panel), applied to the voice as it plays, live.
-  const voiceVolume = saved?.voiceVolume ?? 1;
+  // Each stage keeps its own volume: the stage the room is on (before a conversation starts, or once it
+  // has ended, the first stage), else the scene's volume.
+  const volumeStage =
+    saved?.flow.stages.find((st) => st.code === roomStage)?.code ?? sortStages(saved?.flow.stages ?? [])[0]?.code ?? '';
+  const voiceVolume = saved?.stageVolumes?.[volumeStage] ?? saved?.voiceVolume ?? 1;
   useEffect(() => {
     setVoiceVolume(voiceVolume);
   }, [voiceVolume]);
@@ -935,6 +969,7 @@ export default function AgentStudioPage() {
         const song = oneOffSoundPlaying();
         if (song && !songWasPlaying.current) {
           setOpenMicOn((on) => {
+            if (on) micOff('a song someone asked for started playing (its lyrics must not be sent)');
             if (on) setError('The music started, so the mic was switched off. Press the mic button (sb-02, or W4-01 button 4) to turn it back on.');
             return false;
           });
@@ -945,6 +980,8 @@ export default function AgentStudioPage() {
   );
   // Another scene, or leaving the page: its "throughout the scene" sounds stop.
   useEffect(() => stopLoops, [saved?.projectId]);
+  // …and what was asked for there is forgotten: the next scene's IDs are another library's.
+  useEffect(() => clearAskedFor(), [saved?.projectId]);
   // …and the room empties.
   useEffect(() => clearVisuals, [saved?.projectId]);
   // The master volume is kept per scene (masterVolume.ts): the open scene's own level comes back.
@@ -954,18 +991,10 @@ export default function AgentStudioPage() {
     if (session?.ended && !speaking) musicRef.current?.stop();
   }, [session?.ended, speaking]);
 
-  // Record conversation (the chat toolbar): the recording starts the moment a conversation does — its
-  // first turn being worked out — and stops 5 seconds after it ends: once the goodbye has been spoken,
-  // or the conversation is started again or swapped for another. A new conversation starting within
-  // those 5 seconds closes that file at once and begins its own.
-  const recordOn = useRecordSettings().on;
+  // Record conversation (the chat toolbar): the recording starts when Turn recording on is clicked in
+  // its dialog and stops when Turn recording off is (RecordConversation.tsx). The open scene names the file.
   const recordLabel = saved?.sceneSheet?.number ? `Scene ${saved.sceneSheet.number}` : '';
-  const conversationOver = Boolean(session?.ended) || messages.length === 0;
-  useEffect(() => {
-    if (!recordOn) endRecording(0);
-    else if (busy && !session?.ended) beginRecording(recordLabel);
-    else if (!busy && !speaking && conversationOver) endRecording();
-  }, [recordOn, busy, speaking, session?.ended, conversationOver, recordLabel]);
+  useEffect(() => setRecordingLabel(recordLabel), [recordLabel]);
   // Leaving the page: what's been recorded so far is saved.
   useEffect(() => () => endRecording(0), []);
 
@@ -992,25 +1021,36 @@ export default function AgentStudioPage() {
         }
       });
     }
-    const loaded = loadSaved();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- client-only: localStorage doesn't exist during SSR
-    setSaved(loaded);
-    setSession(initialState(loaded.flow));
-    // The open scene's conversation (always from its first stage — there's no "Start at" any more).
-    conversations.current = loadConversations();
-    const scene = loaded.projectId ?? 'unsaved';
-    const start = '';
-    const resumed = conversations.current.threads[threadKey(scene, start)];
-    if (fitsFlow(resumed, loaded.flow)) {
-      setSession(resumed.session);
-      setMessages(resumed.messages);
-      setLog(resumed.log);
-      setCueLog(resumed.cueLog);
-      setStartAt(resumed.startAt);
-    }
-    // First visit with projects in the browser: copy any from the old server store.
-    void moveServerProjectsHere();
-    setSelected('design');
+    // Team ED: Meeting Emma put back and the intro's BLANK stage added (edSceneFix.ts) — before the open
+    // scene is read, so its copy has them too.
+    let cancelled = false;
+    const begin = () => {
+      if (cancelled) return;
+      const loaded = loadSaved();
+      setSaved(loaded);
+      setSession(initialState(loaded.flow));
+      // The open scene's conversation (always from its first stage — there's no "Start at" any more).
+      conversations.current = loadConversations();
+      const scene = loaded.projectId ?? 'unsaved';
+      const start = '';
+      const resumed = conversations.current.threads[threadKey(scene, start)];
+      if (fitsFlow(resumed, loaded.flow)) {
+        setSession(resumed.session);
+        setMessages(resumed.messages);
+        setLog(resumed.log);
+        setCueLog(resumed.cueLog);
+        setStartAt(resumed.startAt);
+      }
+      // First visit with projects in the browser: copy any from the old server store.
+      void moveServerProjectsHere();
+      setSelected('design');
+    };
+    void fixEdScenes()
+      .catch(() => false)
+      .finally(begin);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // The remembered column width; and a narrower window never squeezes the chat out.
@@ -1250,20 +1290,25 @@ export default function AgentStudioPage() {
 
   // Stops everything the scene is playing: the voice, background music, every sound and loop, the
   // pictures and video in the room, and (if it's connected) TouchDesigner's video and sound.
-  const stopSceneMedia = () => {
+  const stopSceneMedia = ({ keepRoom = false }: { keepRoom?: boolean } = {}) => {
     stopAudio();
     musicRef.current?.stop();
     forgetWaiting();
     stopLoops();
     stopSounds();
-    clearVisuals();
     forgetMarker();
-    sendToTD({ type: 'clear' });
-    // The pictures, video, colours and chatbots on the marker's stage go back up (here and in TouchDesigner)
-    // — the timeline is a preview of the room, and Refresh This Scene or clearing the conversation shouldn't
-    // leave it blank until the marker moves. Sounds wait for the marker to arrive. A moment later, so a
-    // scene being opened has told the marker where it is first.
-    setTimeout(() => void replayMarker(), 400);
+    // The same scene starting again (Refresh This Scene, the conversation cleared or stopped): the room's
+    // pictures stay up as they are, never emptied and put back (2026-12-08: they flickered). Only what the
+    // marker's stage no longer has comes down. Another scene opening empties the room first.
+    if (!keepRoom) {
+      clearVisuals();
+      sendToTD({ type: 'clear' });
+    }
+    // The pictures, video, colours and chatbots on the marker's stage go (back) up (here and in
+    // TouchDesigner) — the timeline is a preview of the room, and Refresh This Scene or clearing the
+    // conversation shouldn't leave it blank until the marker moves. Sounds wait for the marker to arrive. A
+    // moment later, so a scene being opened has told the marker where it is first.
+    setTimeout(() => void replayMarker({ tidy: true }), 400);
   };
 
   const stopAudio = () => {
@@ -1395,10 +1440,12 @@ export default function AgentStudioPage() {
   // and in its row 7 cell. Other scenes keep theirs.
   const refreshScene = () => {
     // The mics go off: the scene is starting again, and shouldn't pick anything up meanwhile.
+    if (openMicOn) micOff('Refresh This Scene');
     setOpenMicOn(false);
     if (listening) recognitionRef.current?.stop();
-    // Everything playing stops at once, here and in TouchDesigner, not only once the update is done.
-    stopSceneMedia();
+    // Everything playing stops at once, here and in TouchDesigner, not only once the update is done — the
+    // sounds and the voice; the pictures stay up as they are (no flicker).
+    stopSceneMedia({ keepRoom: true });
     // The conversation starts again at once — even if the sheet can't be read and the update stops
     // there (it starts again once more if the update goes through).
     restart();
@@ -1456,7 +1503,8 @@ export default function AgentStudioPage() {
 
   // "Refresh this scene": just the open scene's conversation starts again.
   const restart = (code = startAt) => {
-    stopSceneMedia();
+    // The same scene again: the room's pictures stay up (see stopSceneMedia).
+    stopSceneMedia({ keepRoom: true });
     setCueLog([]);
     setSoundLog([]);
     setSession(initialState(flow, code || undefined));
@@ -1467,11 +1515,11 @@ export default function AgentStudioPage() {
 
   // Swap in a whole new flow (example, generated, or imported) and start
   // a fresh conversation against it.
-  const loadFlow = (next: AgentFlow, select?: string) => {
+  const loadFlow = (next: AgentFlow, select?: string, { keepRoom = false }: { keepRoom?: boolean } = {}) => {
     setFlow(next);
     setSelected(select ?? 'design');
     setStartAt('');
-    stopSceneMedia();
+    stopSceneMedia({ keepRoom });
     setCueLog([]);
     setSoundLog([]);
     setSession(initialState(next));
@@ -1582,6 +1630,10 @@ export default function AgentStudioPage() {
               voiceId: voice.voices[voice.activeVoice]?.voiceId ?? '',
             }),
             ...(shared && project.voice && sceneVoiceIn(s, project.voice)),
+            // Each scene's own voice volume (a scene saved before it was kept: the volume stays as it is).
+            ...(typeof project.voice?.volume === 'number' && { voiceVolume: project.voice.volume }),
+            // And its volume for each stage (none saved: every stage plays at the scene's volume).
+            stageVolumes: project.voice?.stageVolumes ?? {},
             // Only a project that has music saved with it plays any.
             musicTrack: music && { name: music.name, key: music.key },
             ...(music && { musicVolume: music.volume, musicDip: music.dip }),
@@ -1590,6 +1642,9 @@ export default function AgentStudioPage() {
     );
     // Its timeline as it was saved (dropping changes left unsaved when it was put aside).
     if (project.sheet && project.timeline) restoreTimeline(project.sheet, project.timeline);
+    // Undo goes back through this scene's changes only: a step kept from another scene would put every
+    // scene's bars back as they were then (2026-12-08: bars moved in scenes nobody had touched).
+    forgetMediaHistory();
     markSaved(project);
   };
 
@@ -2101,7 +2156,12 @@ export default function AgentStudioPage() {
   const cuesWhenSpoken = (flow.tdTiming ?? 'spoken') === 'spoken';
   // Regular or expressive comes from the voice in use (Voice panel), read
   // fresh for every turn — so switching it mid-call applies to the next reply.
-  const withVoiceMode = (state: SessionState): SessionState => ({ ...state, expressive: saved.voiceExpressive });
+  // Graham's team (Maya presenting to a room): the expressive voice keeps to clear, professional cues.
+  const withVoiceMode = (state: SessionState): SessionState => ({
+    ...state,
+    expressive: saved.voiceExpressive,
+    clearDelivery: currentTeam() === 'Graham',
+  });
   const startEarlyTurn = (text: string) => {
     if (busy || session.ended || !saved.anthropicApiKey.trim()) return;
     if (earlyTurnRef.current?.text === text && earlyTurnRef.current.basis === turnBasis) return;
@@ -2445,17 +2505,28 @@ export default function AgentStudioPage() {
         }),
       );
       void play(sceneSounds(mediaScene, 'start'), 0);
-      // Images and video "throughout the scene" or "at the start" show in their areas from the start.
-      clearVisuals();
-      // "On marker arrival": whatever has a bar on the stage the call starts at.
+      // The room is never emptied as the call starts (2026-12-08: Agent speaks first blacked it out for a
+      // moment): what's up already stays as it is; only what this start doesn't hold comes down (tidy).
       forgetMarker();
       setMarkerProblem(null);
-      // The click that started the call lets the browser ask for the media folder again (it forgets after
-      // a reload); a sound that still can't play says why on the timeline.
-      void markerArrived(mediaScene, sortStages(flow.stages), session.stageCode, { ask: true });
-      void sceneMedia(mediaScene, ['throughout', 'start']).then((list) =>
-        list.filter((m) => m.asset.kind !== 'sound').forEach((m) => startMedia(m, 0)),
-      );
+      const stages = sortStages(flow.stages);
+      const stageCode = session.stageCode;
+      void sceneMedia(mediaScene, ['throughout', 'start']).then((list) => {
+        const visuals = list.filter((m) => m.asset.kind !== 'sound');
+        // "On marker arrival": whatever has a bar on the stage the call starts at. The click that started
+        // the call lets the browser ask for the media folder again (it forgets after a reload); a sound that
+        // still can't play says why on the timeline.
+        void markerArrived(mediaScene, stages, stageCode, {
+          ask: true,
+          tidy: true,
+          keep: visuals.map((m) => m.asset.id),
+        });
+        // Images and video "throughout the scene" or "at the start": up from the start (left as they are
+        // if they're up in those areas already).
+        visuals
+          .filter((m) => areasShowing(m.asset.id) !== [...m.areas].sort((a, b) => a - b).join(','))
+          .forEach((m) => startMedia(m, 0));
+      });
     }
     // Set once the reply is in: this reply ends the call ("at the end" sounds follow it).
     let endsCall = false;
@@ -2652,7 +2723,10 @@ export default function AgentStudioPage() {
 
   const toggleMic = () => {
     // The two mics never run at once.
-    if (openMicOn) setOpenMicOn(false);
+    if (openMicOn) {
+      micOff('the 🎤 button (push to talk) was pressed', true);
+      setOpenMicOn(false);
+    }
     if (listening) {
       recognitionRef.current?.stop();
       return;
@@ -2900,7 +2974,23 @@ export default function AgentStudioPage() {
                 anthropicApiKey={saved.anthropicApiKey}
                 onBriefChange={(brief) => setSaved({ ...saved, brief })}
                 onBoardUrlChange={(boardUrl) => setSaved({ ...saved, boardUrl })}
-                onFlowLoaded={(next) => loadFlow(next, 'design')}
+                onFlowLoaded={(next) => {
+                  // Stages renamed or replaced (Refresh this scene, Generate): the bars move with them, never
+                  // left on codes the scene no longer has (those stretch over the whole timeline).
+                  const sheet = saved.sceneSheet;
+                  if (sheet)
+                    updateMediaLinks(
+                      (links) =>
+                        followStages(
+                          links,
+                          { sheetId: sheet.sheetId, number: sheet.number },
+                          sortStages(flow.stages),
+                          sortStages(next.stages),
+                        ) ?? links,
+                    );
+                  // The same scene, redesigned: its pictures stay up in the room (no flicker).
+                  loadFlow(next, 'design', { keepRoom: true });
+                }}
                 onKnowledgeChange={(knowledge) => setFlow({ ...flow, knowledge })}
                 onSaveInfoChange={(saveInfo) => setFlow({ ...flow, saveInfo })}
                 onMergeCanUse={() =>
@@ -3078,8 +3168,17 @@ export default function AgentStudioPage() {
                   }}
                   spokenReplies={voiceOn}
                   onSpokenRepliesChange={setVoiceOn}
-                  voiceVolume={saved.voiceVolume ?? 1}
-                  onVoiceVolumeChange={(voiceVolume) => setSaved({ ...saved, voiceVolume })}
+                  voiceVolume={voiceVolume}
+                  volumeStage={volumeStage}
+                  onVoiceVolumeChange={(volume) => {
+                    // Kept with the open scene's stage the room is on, like the rest of the voice.
+                    voiceChanged.current = true;
+                    setSaved(
+                      volumeStage
+                        ? { ...saved, stageVolumes: { ...saved.stageVolumes, [volumeStage]: volume } }
+                        : { ...saved, voiceVolume: volume },
+                    );
+                  }}
                   pauseSeconds={saved.pauseSeconds}
                   onPauseSecondsChange={(pauseSeconds) => setSaved({ ...saved, pauseSeconds })}
                   interruptByVoice={saved.interruptByVoice}
@@ -3341,6 +3440,7 @@ export default function AgentStudioPage() {
               onBargeIn={() => void interrupt()}
               pauseSeconds={saved.pauseSeconds}
               onToggle={(on) => {
+                if (!on && openMicOn) micOff('its own button, or it stopped itself (see the line before)', true);
                 if (on) recognitionRef.current?.stop();
                 setOpenMicOn(on);
                 if (on) setError(null);
@@ -3356,12 +3456,19 @@ export default function AgentStudioPage() {
               onUtterance={(heard, timing) => {
                 sentenceStartedRef.current = false;
                 setInput('');
+                // Words the mic was still waiting on as the conversation was stopped, or a song cut it off: not sent.
+                const hold = holdFlushRef.current;
+                if (timing.flushed && hold && performance.now() < hold.until) {
+                  micLog(`not sent ("${hold.why}"): "${heard}"`);
+                  return;
+                }
                 // The agent's own voice, heard through the speakers, is cut off: only the person's words go on.
                 const raw = heard;
                 heard = withoutAgentEcho(raw, messages);
                 if (heard !== raw) console.info(`[mic] cut the agent's own voice: "${raw}" → "${heard}"`);
                 if (!heard) {
                   takeEarlyTurn(raw);
+                  micLog(`not sent (the agent's own voice from the speakers): "${raw}"`);
                   setIgnoredNote({ text: raw, why: 'it was the agent’s own voice from the speakers' });
                   return;
                 }
@@ -3370,6 +3477,7 @@ export default function AgentStudioPage() {
                 const text = judgeHeard(heard, timing.lastHeardAt, false);
                 if (text === null) {
                   takeEarlyTurn(heard); // lets go of any reply started for it
+                  micLog(`not sent (dual microphones: ${lastIgnored()?.why ?? 'ignored'}): "${heard}"`);
                   setIgnoredNote({ text: heard, why: lastIgnored()?.why ?? 'see Dual microphones' });
                   return;
                 }

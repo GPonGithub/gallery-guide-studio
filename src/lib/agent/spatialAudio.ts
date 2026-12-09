@@ -48,7 +48,8 @@ export function speakerGains(pan: Pan): [number, number, number, number] {
  * Which of the browser's four channels reaches each speaker 1–4. Chrome doesn't send its channels to
  * the GIGAPORT in order (it goes by macOS's speaker setup for the device), so this was found by ear in
  * the room (2026-11-05): channel 1 plays on speaker 2, channel 2 on 3, channel 3 on 1, channel 4 on 4.
- * TouchDesigner sends to the outputs by number, so it doesn't need this.
+ * TouchDesigner's outputs 1–4 reach the speakers in this same order (heard in the room 2026-12-08: sent
+ * by speaker number, front left came out back right), so its levels go in this order too.
  */
 export const BROWSER_CHANNEL_FOR_SPEAKER = [2, 0, 1, 3] as const;
 

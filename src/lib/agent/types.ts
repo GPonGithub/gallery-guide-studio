@@ -60,6 +60,8 @@ export type Stage = {
   steering: Steering;
   exits: Exit[];
   cues: Cue[];
+  /** A narrator stage (narratorStages.ts): on the timeline only — the conversation never goes there. */
+  narrator?: boolean;
 };
 
 export type AgentFlow = {
@@ -140,6 +142,12 @@ export type SessionState = {
    * performs them. Chosen when the conversation starts.
    */
   expressive?: boolean;
+  /**
+   * With the expressive voice: only clear, professional cues ([clear], [confident]…) — never hushed, soft or
+   * gushing ones ([whispers], [gently], [warmly]…). On for Graham's own team (its presenter, Maya); the other
+   * teams keep the full range of cues.
+   */
+  clearDelivery?: boolean;
   /**
    * The caller said something that sends the conversation to another scene (the sheet's row 12, "Jump to
    * another scene"): this scene has ended, and the app opens that one and starts it.
@@ -226,7 +234,7 @@ export type TurnRequest = {
 /** A media action the room can carry out, and whether its picture, video or sound is showing (or playing) now. */
 export type RoomMedia = {
   action: string;
-  kind: 'image' | 'video' | 'sound' | 'text' | 'color' | 'character' | 'spotlight';
+  kind: 'image' | 'video' | 'sound' | 'text' | 'color' | 'character' | 'spotlight' | 'disco';
   showing: boolean;
   /** What the caller just said makes the room put it up (or play it) — or take it down — as the agent replies. */
   change?: 'appearing' | 'removing';

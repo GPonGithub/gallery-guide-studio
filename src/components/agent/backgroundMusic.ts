@@ -2,6 +2,7 @@
 
 import { recordTap } from '@/lib/agent/recordTap';
 import { masterOutput } from '@/lib/agent/masterVolume';
+import { musicAnalyser } from '@/lib/agent/musicLevel';
 
 /**
  * A looping background soundtrack under the conversation. It plays from a
@@ -148,6 +149,7 @@ export class BackgroundMusic {
     this.context.createMediaElementSource(this.element).connect(this.gain);
     this.gain.connect(masterOutput(this.context)); // the top bar's master volume, then the speakers
     this.gain.connect(recordTap(this.context)); // Record conversation hears the music here
+    this.gain.connect(musicAnalyser(this.context)); // Disco follows the music here (disco.ts)
     // If the browser suspends the audio (another sound starting, a change of
     // output device), pick it straight back up while the music is meant to play.
     this.context.onstatechange = () => {

@@ -74,6 +74,36 @@ h3 {
   animation: cue-flash 1.6s ease-out;
 }
 
+/* Record conversation, while it's recording: the chat toolbar's button flashes red (once a
+   second). Someone who prefers less motion gets it steady red. */
+@keyframes record-flash {
+  0%,
+  45% {
+    background-color: #dc2626;
+    border-color: #dc2626;
+    color: #fff;
+  }
+  55%,
+  100% {
+    background-color: var(--color-paper);
+    border-color: #dc2626;
+    color: #dc2626;
+  }
+}
+
+.record-flash {
+  animation: record-flash 1s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .record-flash {
+    animation: none;
+    background-color: #dc2626;
+    border-color: #dc2626;
+    color: #fff;
+  }
+}
+
 /* Onboard Me, until it's first clicked: a gentle heartbeat between white and
    red (two quick beats, then a rest). Someone who prefers less motion gets a
    steady red outline instead. */

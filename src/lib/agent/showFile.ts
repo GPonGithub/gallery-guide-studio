@@ -21,7 +21,7 @@ export const SHOW_VERSION = 1;
 export const SHOW_FILE_NAME = 'show.json';
 export const REGION_COUNT = 17; // 1–11 zone 2, 12–14 zone 1's faces 1–3, 15–17 zone 3's (projectionLayout.ts)
 
-export type ShowMemberKind = 'video' | 'sound' | 'image' | 'text' | 'color' | 'character' | 'spotlight';
+export type ShowMemberKind = 'video' | 'sound' | 'image' | 'text' | 'color' | 'character' | 'spotlight' | 'disco';
 
 /** A cast member: a media file (by its path in the media folder), or a text or colour (by value). */
 export type ShowMember = {

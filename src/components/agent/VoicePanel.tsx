@@ -70,6 +70,7 @@ export function VoicePanel({
   spokenReplies,
   onSpokenRepliesChange,
   voiceVolume,
+  volumeStage,
   onVoiceVolumeChange,
   pauseSeconds,
   onPauseSecondsChange,
@@ -94,6 +95,8 @@ export function VoicePanel({
   onSpokenRepliesChange: (on: boolean) => void;
   /** How loud the agent's voice plays: 1 = 100%, up to 3 (300%). */
   voiceVolume: number;
+  /** The stage whose volume the slider sets (each stage keeps its own). */
+  volumeStage?: string;
   onVoiceVolumeChange: (volume: number) => void;
   /** Open mic: seconds of quiet before what was said is sent. */
   pauseSeconds: number;
@@ -292,7 +295,10 @@ export function VoicePanel({
             </label>
             <label className="flex flex-col gap-1">
               <span className="flex items-baseline justify-between font-label text-[11px] uppercase tracking-widest text-ink">
-                Voice volume
+                <span>
+                  Voice volume
+                  {volumeStage && <span className="normal-case tracking-normal text-muted-ink"> — stage {volumeStage}</span>}
+                </span>
                 <span className="tabular-nums normal-case">{Math.round(voiceVolume * 100)}%</span>
               </span>
               <input
@@ -306,7 +312,7 @@ export function VoicePanel({
                 className="w-full cursor-pointer accent-[#18a0fb]"
               />
               <span className="font-body text-xs leading-snug text-muted-ink">
-                How loud the agent speaks, up to 300%; changes while it talks. Past 100% its loudest moments are
+                How loud the agent speaks in this stage, up to 300%; each stage of each scene keeps its own. Changes while it talks. Past 100% its loudest moments are
                 held back so it doesn&rsquo;t distort. Double-click for 100%.
               </span>
             </label>

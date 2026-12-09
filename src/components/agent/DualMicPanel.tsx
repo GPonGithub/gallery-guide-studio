@@ -78,12 +78,13 @@ export function DualMicPanel({ anthropicApiKey, sceneSheet }: { anthropicApiKey:
       const [a, b] = found;
       const current = dualMicSettings();
       if (force || current.namesFor !== sceneKey) {
-        setDualMic({ left: a, right: b ?? { name: '', role: '' }, namesFor: sceneKey });
+        // One person in the scene: whichever mic they wear, it's them.
+        setDualMic({ left: a, right: b ?? a, namesFor: sceneKey });
       }
       setNote({
         text:
           `${from === 'sheet' ? `From the sheet (scene ${sceneSheet.number}, row 11)` : 'Read from the scene'}: ` +
-          `${a.name} on the left${b ? `, ${b.name} on the right` : ''}.` +
+          `${b ? `${a.name} on the left, ${b.name} on the right` : `${a.name} on both mics`}.` +
           (found.length > 2 ? ` Also listed: ${found.slice(2).map((p) => p.name).join(', ')}.` : ''),
       });
     } catch (err) {
@@ -142,10 +143,11 @@ export function DualMicPanel({ anthropicApiKey, sceneSheet }: { anthropicApiKey:
           <span>Now: {level > 0 ? `${Math.round(meterDb(level))} dB` : '—'}</span>
           {heard && <span>Last sentence: {Math.round(heard.peak)} dB</span>}
         </div>
-        <label className="flex items-center gap-2 font-body text-xs text-ink">
+        <label className={`flex items-center gap-2 font-body text-xs text-ink ${settings.ignoreQuiet ? '' : 'opacity-40'}`}>
           <span className="shrink-0">Ignore under</span>
           <input
             type="range"
+            disabled={!settings.ignoreQuiet}
             min={METER_FLOOR_DB}
             max={-5}
             step={1}
@@ -304,6 +306,17 @@ export function DualMicPanel({ anthropicApiKey, sceneSheet }: { anthropicApiKey:
         the music. To set it, watch &ldquo;Last sentence&rdquo; while the wearer talks, then while someone beside
         them talks, and put the slider (the orange mark) between the two.
       </p>
+      <label className="flex items-center gap-2 font-body text-xs text-ink">
+        <input
+          type="checkbox"
+          checked={settings.ignoreQuiet}
+          onChange={(e) => setDualMic({ ignoreQuiet: e.target.checked })}
+          className="accent-[#b45309]"
+        />
+        <span>
+          <b>Ignore under</b> {settings.ignoreQuiet ? 'on — quiet words are dropped' : 'off — everything heard is sent, however quiet'}
+        </span>
+      </label>
       <div className="flex flex-col gap-2 sm:flex-row">
         {side('left')}
         {side('right')}

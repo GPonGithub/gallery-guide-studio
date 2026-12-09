@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { buttonIcon } from '@/lib/styles';
 import { DropdownArrow } from './DropdownArrow';
-import { markerArrived, markerIsAt, regainMediaFolder, setMarkerProblem, useMarkerProblem } from '@/lib/agent/markerPlay';
+import { markerArrived, markerCovers, markerIsAt, regainMediaFolder, setMarkerProblem, useMarkerProblem } from '@/lib/agent/markerPlay';
 import { samePlace, setPlacing, usePlacing } from '@/lib/agent/roomPlacement';
 import {
   ACTION_KINDS,
@@ -21,8 +21,11 @@ import {
 } from '@/lib/agent/media';
 import { useMediaFolderRevision } from '@/lib/agent/mediaDemo';
 import { SceneCopy } from './SceneCopy';
+import { separateBars, wouldOverlap } from '@/lib/agent/barOverlap';
 import { clampSoundVolume, MAX_SOUND_VOLUME, setSoundLoop, setSoundVolume, stopSounds } from '@/lib/agent/mediaPlayback';
 import { hideVisualExcept, setShownBrightness } from '@/lib/agent/mediaShow';
+import { centreKey, publishSpotlightCentre } from '@/lib/agent/spotlightCentre';
+import { isRingSpotlight } from './SpotlightCircle';
 import { ALL_AREAS, areaName, areaNumber, ZONES, zoneById, zoneOfArea, type ZoneId } from '@/lib/agent/projectionLayout';
 import { setZone, toggleZoneOpen, useZone, useZonesOpen } from '@/lib/agent/zones';
 import { setHighlightedArea } from '@/lib/agent/areaHighlight';
@@ -139,6 +142,19 @@ const SOUND_TRACKS: Track[] = zoneSounds(2);
 /** Where new pictures and video go: the areas' own tracks first (zone 2's, then zones 1 and 3), then their extra ones. */
 const PLACE_AREAS = [...zoneById(2).areas, ...ALL_AREAS.filter((a) => zoneOfArea(a).id !== 2)];
 const PLACE_TRACKS: Track[] = [...PLACE_AREAS, ...PLACE_AREAS.flatMap((a) => extraTracks(a))];
+/**
+ * The tracks a bar may give way to when it would sit on another (see barOverlap.ts), its own first: a
+ * sound, its zone's other sound tracks; a picture or video, its area's other tracks (so it still shows on
+ * the same screen); a voice bar, only the Voice row.
+ */
+function familyOf(t: Track): Track[] {
+  if (t === VOICE_TRACK) return [t];
+  const all = isSoundTrack(t) ? zoneSounds(zoneOfSound(t)) : (() => {
+    const area = areaOfTrack(t);
+    return area == null ? [t] : [area, ...extraTracks(area)];
+  })();
+  return [t, ...all.filter((x) => x !== t)];
+}
 /** The Voice row and its bars: violet, apart from sounds (green) and pictures (blue). */
 const VOICE_TEXT = 'text-[#6741d9]';
 const VOICE_ROW = 'border-[#6741d9]/60 bg-[#6741d9]/10';
@@ -278,6 +294,21 @@ export function MediaTimeline({
   }
 
   const headCode = stages[index]?.code;
+  /**
+   * The marker's stage, for a bar across several stages that covers it: the ☀ slider sets its brightness
+   * there only (brightnessAt). Null for a one-stage bar, or one the marker isn't on: the bar's own.
+   */
+  const ownStage = (b: { from: string; to: string }): string | null => {
+    // Read as the marker reads them (markerCovers): a start that's no stage now is the first, an end that's
+    // no stage now ("SAFETY", "END" — renamed or gone since) the last, as the bar is drawn.
+    const at = (c: string, fallback: number) => {
+      const i = stages.findIndex((s) => s.code === c);
+      return i >= 0 ? i : fallback;
+    };
+    const from = at(b.from, 0);
+    const to = Math.max(from, at(b.to, stages.length - 1));
+    return to > from && from <= index && index <= to ? (headCode ?? null) : null;
+  };
   useEffect(() => markerIsAt(scene, stages, headCode), [scene, stages, headCode]);
   // A scene opening (or its stages arriving): its pictures, video and colours on the marker's stage go up
   // in the room straight away, not only once the marker is moved (no sounds — they wait for the call).
@@ -350,6 +381,17 @@ export function MediaTimeline({
   // This scene's connections — its bars.
   const allLinks = useMediaLinks();
   const mine = scene ? allLinks.filter((l) => l.sheetId === scene.sheetId && l.sceneNumber === scene.number) : [];
+  // RULE: bars never overlap on a track. Whatever put one on another (not a drag: that's stopped), the later
+  // one moves to a free track of its kind, or is shortened (barOverlap.ts). Only while every bar's stages
+  // are this scene's — never in the moment a scene is opening with the last one's stages.
+  const stageCodes = stages.map((s) => s.code).join(' ');
+  useEffect(() => {
+    if (!scene || stages.length === 0) return;
+    const codes = stages.map((s) => s.code);
+    if (!separateBars(allLinks, scene, codes, familyOf)) return;
+    updateMediaLinks((all) => separateBars(all, scene, codes, familyOf) ?? all);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene?.sheetId, scene?.number, stageCodes, allLinks]);
 
   // The library's items and the media folder, for each bar's thumbnail — read again when the bars'
   // items change, or the tour swaps the folder (see mediaDemo.ts).
@@ -608,7 +650,22 @@ export function MediaTimeline({
       const pos = isTrack(shown) ? group.indexOf(shown) : -1;
       // Its zone folded shut: it keeps its track (it only moves along the stages).
       if (pos >= 0) track = group[Math.min(group.length - 1, Math.max(0, pos + rowsMoved))];
-      now = { track, from, to: from + length };
+      const wanted = { track, from, to: from + length };
+      // Never onto another bar: it stays where it last fitted. (Its own bars moving with it don't count;
+      // a duplicate being dragged off its original does.)
+      // A placed picture moving along its stages takes its other areas' bars with it; moved to another
+      // track, only this bar goes.
+      const together = drag.copy ? [] : wanted.track === start.track ? stretchedTogether(l, i) : [i];
+      const moving = together.map((n) => barsOf(l)[n]);
+      const others = mine.flatMap((x) =>
+        barsOf(x).flatMap((b, n) => (!drag.copy && sameLink(x, l) && together.includes(n) ? [] : [{ track: b.track, ...span(b) }])),
+      );
+      const sameStagesOnly = wanted.track === start.track;
+      const blocked =
+        wouldOverlap(others, wanted.track, wanted.from, wanted.to) ||
+        (sameStagesOnly &&
+          moving.some((b) => b.track !== start.track && wouldOverlap(others, b.track, wanted.from, wanted.to)));
+      now = blocked ? drag.now : wanted;
     } else {
       // Stretching stops at the next bar on the same track: a bar is never stretched over another.
       // (A placed picture's bars on other areas stretch along with it, so their tracks count too.)
@@ -740,7 +797,11 @@ export function MediaTimeline({
       return;
     }
     if (here.track === VOICE_TRACK || (item.kind === 'sound') !== isSoundTrack(here.track)) return;
-    const bar: Bar = { track: here.track, from: stages[here.stage].code, to: stages[here.stage].code };
+    // Never onto another bar: the first free track of its kind at that stage, or nowhere.
+    const taken = mine.flatMap((x) => barsOf(x).map((b) => ({ track: b.track, ...span(b) })));
+    const track = familyOf(here.track).find((t) => !wouldOverlap(taken, t, here.stage, here.stage));
+    if (track === undefined) return;
+    const bar: Bar = { track, from: stages[here.stage].code, to: stages[here.stage].code };
     const ours = (l: MediaLink) => l.sheetId === scene.sheetId && l.sceneNumber === scene.number;
     // A picture, video, colour or character dropped on an area's row plays on marker arrival straight away
     // (as when it's dropped on the room drawing), so it shows in the room the moment it lands on the
@@ -829,11 +890,16 @@ export function MediaTimeline({
     for (const l of mine)
       for (const b of barsOf(l)) {
         const area = isSoundTrack(b.track) || b.track === VOICE_TRACK ? null : areaOfTrack(b.track);
-        if (area != null) setShownBrightness(l.assetId, area, brightnessOf(b));
+        // Only the bar under the marker: another of its bars on that area, at another stage, isn't showing.
+        if (area != null && markerCovers(b)) setShownBrightness(l.assetId, area, brightnessOf(b, headCode));
+        // A spotlight's white centre (its Centre white slider), for the drawing and TouchDesigner's page.
+        // (The bar under the marker: another of its bars on that area, at another stage, isn't showing.)
+        if (area != null && (assets.get(l.assetId)?.kind ?? l.assetKind) === 'spotlight' && markerCovers(b))
+          publishSpotlightCentre(centreKey(l.assetId, area), b.centre);
       }
     // `mine` is rebuilt each render from allLinks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allLinks, scene?.sheetId, scene?.number]);
+  }, [allLinks, assets, scene?.sheetId, scene?.number, headCode]);
   const placing = usePlacing();
   const zoneShown = useZone();
   const connectBar = (l: MediaLink, i: number, action: string) => {
@@ -1520,6 +1586,9 @@ export function MediaTimeline({
                     {!voice && <BarThumb link={l} asset={asset} folder={folder} />}
                     {label}
                     {(audible(l) || isChatbot(l)) && <BarVolume link={l} chatbot={isChatbot(l)} voice={voice} />}
+                    {!voice && (asset?.kind ?? l.assetKind) === 'spotlight' && (
+                      <BarCentre link={l} bars={stretchedTogether(l, i)} ring={isRingSpotlight(asset?.value)} />
+                    )}
                     {!voice && (
                     <button
                       // Not a drag: pressing it mustn't pick the bar up.
@@ -1547,13 +1616,13 @@ export function MediaTimeline({
                           setBrightening(brightening === key ? null : key);
                         }}
                         aria-expanded={brightening === key}
-                        aria-label={`Brightness of this bar: ${Math.round(brightnessOf(bar) * 100)}%`}
-                        title={`Brightness ${Math.round(brightnessOf(bar) * 100)}% — click to darken or brighten it in the room`}
+                        aria-label={`Brightness of this bar: ${Math.round(brightnessOf(bar, headCode) * 100)}%`}
+                        title={`Brightness ${Math.round(brightnessOf(bar, headCode) * 100)}%${ownStage(bar) ? ` on stage ${ownStage(bar)}` : ''} — click to darken or brighten it in the room`}
                         className={`flex h-full shrink-0 cursor-pointer items-center justify-center gap-0.5 px-1 font-body text-[13px] leading-none hover:bg-ink/30 ${brightening === key ? 'bg-ink/40' : ''}`}
                       >
-                        <span aria-hidden="true">{brightnessOf(bar) === 0 ? '☾' : '☀'}</span>
-                        {brightnessOf(bar) < 1 && (
-                          <span className="text-[11px] tabular-nums">{Math.round(brightnessOf(bar) * 100)}%</span>
+                        <span aria-hidden="true">{brightnessOf(bar, headCode) === 0 ? '☾' : '☀'}</span>
+                        {brightnessOf(bar, headCode) < 1 && (
+                          <span className="text-[11px] tabular-nums">{Math.round(brightnessOf(bar, headCode) * 100)}%</span>
                         )}
                       </button>
                     )}
@@ -1641,6 +1710,7 @@ export function MediaTimeline({
                       key={`${key}-brightness`}
                       link={l}
                       bars={stretchedTogether(l, i)}
+                      stage={ownStage(bar)}
                       style={{
                         left: `calc(${at(place.from)} + 2px)`,
                         ...(rowOf(place.track) < trackRows.length / 2
@@ -1698,11 +1768,22 @@ function OpenArrow({ open }: { open: boolean }) {
  * A picture or video bar's brightness (its ☀): a slider from 0% (black) to 100% (as it is), with
  * Darken (0%) and Full (100%) buttons. The room follows the slider as it moves (here and in TouchDesigner);
  * letting go saves it on the bar — and on its other areas' bars, for a picture placed across several —
- * as one Undo step.
+ * as one Undo step. For a bar across several stages, with the marker on one of them (`stage`), it's saved
+ * for that stage only (brightnessAt), so each stage remembers its own; "Every stage" sets the whole bar.
  */
-function BarBrightness({ link, bars, style }: { link: MediaLink; bars: number[]; style: CSSProperties }) {
+function BarBrightness({
+  link,
+  bars,
+  stage,
+  style,
+}: {
+  link: MediaLink;
+  bars: number[];
+  stage: string | null;
+  style: CSSProperties;
+}) {
   const first = barsOf(link)[bars[0]];
-  const saved = Math.round(brightnessOf(first) * 100);
+  const saved = Math.round(brightnessOf(first, stage) * 100);
   const [moving, setMoving] = useState<number | null>(null);
   const value = moving ?? saved;
   // Kept inside the part of the timeline that shows (zoomed in, the bar's start may be scrolled away):
@@ -1747,20 +1828,25 @@ function BarBrightness({ link, bars, style }: { link: MediaLink; bars: number[];
   }, [where]);
   const areas = bars.flatMap((n) => areaOfTrack(barsOf(link)[n]?.track) ?? []);
   const preview = (v: number) => areas.forEach((a) => setShownBrightness(link.assetId, a, v / 100));
-  const save = (v: number) => {
+  const save = (v: number, everyStage = false) => {
     setMoving(null);
-    if (v === saved) return;
+    const own = everyStage ? null : stage;
+    if (v === saved && !everyStage) return;
     preview(v);
+    const set = (b: TimelineBar): TimelineBar => {
+      if (own) return { ...b, brightnessAt: { ...b.brightnessAt, [own]: v } };
+      const { brightnessAt: _drop, ...rest } = b;
+      void _drop;
+      return { ...rest, brightness: v === 100 ? undefined : v };
+    };
     updateMediaLinks(
       (all) =>
         all.map((x) => {
           if (!sameLink(x, link)) return x;
-          const [bar, ...copies] = barsOf(x).map((b, n) =>
-            bars.includes(n) ? { ...b, brightness: v === 100 ? undefined : v } : b,
-          );
+          const [bar, ...copies] = barsOf(x).map((b, n) => (bars.includes(n) ? set(b) : b));
           return { ...x, bar, copies };
         }),
-      v === 0 ? `Darken ${link.assetId}` : `Brightness of ${link.assetId} ${v}%`,
+      `${v === 0 ? `Darken ${link.assetId}` : `Brightness of ${link.assetId} ${v}%`}${own ? ` on stage ${own}` : ''}`,
     );
   };
   return (
@@ -1774,6 +1860,7 @@ function BarBrightness({ link, bars, style }: { link: MediaLink; bars: number[];
     >
       <p className="font-label text-[9px] uppercase tracking-wide text-muted-ink">
         Brightness · {link.assetName ?? link.assetId}
+        {stage ? ` · stage ${stage}` : ''}
       </p>
       <div className="flex items-center gap-2">
         <span aria-hidden="true">☾</span>
@@ -1815,8 +1902,91 @@ function BarBrightness({ link, bars, style }: { link: MediaLink; bars: number[];
         >
           Full (100%)
         </button>
+        {stage && (
+          <button
+            type="button"
+            onClick={() => save(value, true)}
+            className="flex-1 border border-ink px-2 py-1 hover:bg-ink hover:text-paper"
+            title="This brightness on every stage of the bar (forgets each stage's own)"
+          >
+            Every stage
+          </button>
+        )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A spotlight bar's Centre white: how bright the white area in the middle of the spotlight is, 0% (dark)
+ * to 100% (solid white), on the bar itself. The room drawing and TouchDesigner's spotlight page follow
+ * it as it moves (spotlightCentre.ts); letting go saves it on the bar — and its other areas' bars — as
+ * one Undo step. Unset, the circle's is 100% and the ring's 0%.
+ */
+function BarCentre({ link, bars, ring }: { link: MediaLink; bars: number[]; ring: boolean }) {
+  const first = barsOf(link)[bars[0]];
+  const saved = first?.centre ?? (ring ? 0 : 100);
+  const [moving, setMoving] = useState<number | null>(null);
+  const value = moving ?? saved;
+  // This ring's areas only (a ring placed across several is one ring); other bars of the item keep theirs.
+  const publish = (v: number) => {
+    for (const n of bars) {
+      const bar = barsOf(link)[n];
+      const area = areaOfTrack(bar?.track ?? '');
+      // Only while it's the bar showing there (the marker on it): it mustn't change another bar's ring.
+      if (bar && area != null && markerCovers(bar)) publishSpotlightCentre(centreKey(link.assetId, area), v);
+    }
+  };
+  const save = () => {
+    if (moving === null) return;
+    const v = moving;
+    setMoving(null);
+    publish(v);
+    if (v === saved && first?.centre != null) return;
+    updateMediaLinks(
+      (all) =>
+        all.map((x) => {
+          if (!sameLink(x, link)) return x;
+          const [bar, ...copies] = barsOf(x).map((b, n) => (bars.includes(n) ? { ...b, centre: v } : b));
+          return { ...x, bar, copies };
+        }),
+      `Centre white of ${link.assetId} ${v}%`,
+    );
+  };
+  return (
+    <span
+      // Not a drag: moving the slider mustn't pick the bar up.
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerMove={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      data-bar-centre
+      // Gives way first on a short bar, so its ▼ and × stay in reach.
+      className="flex h-full min-w-0 shrink items-center gap-1 overflow-hidden px-1"
+      title={`Centre white ${value}% — how bright the white area in the middle of the spotlight is (0% dark, 100% solid white). The room follows it as you drag.`}
+    >
+      <span className="font-body text-[12px] leading-none" aria-hidden="true">
+        ◐
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={value}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setMoving(v);
+          publish(v);
+        }}
+        onPointerUp={save}
+        onKeyUp={save}
+        onBlur={save}
+        aria-label={`Centre white of ${link.assetName ?? link.assetId}`}
+        aria-valuetext={`${value}%`}
+        className="h-1 w-20 min-w-[28px] shrink cursor-pointer accent-paper"
+      />
+      <span className="w-8 text-right font-body text-[11px] tabular-nums leading-none">{value}%</span>
+    </span>
   );
 }
 
@@ -2073,6 +2243,16 @@ function BarThumb({ link, asset, folder }: { link: MediaLink; asset?: MediaAsset
   }
   if (kind === 'color') {
     return <span className={`${frame} aspect-video`} style={{ background: asset?.value || '#000' }} aria-hidden="true" />;
+  }
+  if (kind === 'disco') {
+    // Three bright blocks: Disco's colours, still (the live preview is in the library).
+    return (
+      <span
+        className={`${frame} aspect-video bg-black`}
+        style={{ backgroundImage: 'linear-gradient(90deg, #ff00e6 0 30%, #000 30% 35%, #00f0ff 35% 65%, #000 65% 70%, #fff200 70%)' }}
+        aria-hidden="true"
+      />
+    );
   }
   if (kind === 'spotlight') {
     // A still white circle on black, as the room shows it.

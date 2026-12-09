@@ -1,11 +1,14 @@
 import { startStage } from './flow';
+import { withoutNarratorStages } from './narratorStages';
 import { END, type AgentFlow } from './types';
 
 /**
  * Plain-English problems that would make a flow misbehave when run — shown
  * after generating or importing, so they can be fixed on the board.
  */
-export function validateFlow(flow: AgentFlow): string[] {
+export function validateFlow(withNarrators: AgentFlow): string[] {
+  // Narrator stages are the timeline's alone, out of the conversation on purpose (narratorStages.ts).
+  const flow = withoutNarratorStages(withNarrators);
   const problems: string[] = [];
   const codes = new Set(flow.stages.map((s) => s.code));
   const slotNames = new Set(flow.stages.flatMap((s) => s.collect.map((c) => c.name)));

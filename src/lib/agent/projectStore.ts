@@ -19,6 +19,10 @@ export type ProjectVoice = {
   voiceSettings: VoiceSettings | null;
   /** The voice in use speaks with ElevenLabs' expressive model (missing = regular). */
   expressive?: boolean;
+  /** The voice's volume in this scene, 0–3 (1 = 100%, as ElevenLabs made it). Missing = saved before scenes kept it. */
+  volume?: number;
+  /** The voice's volume for each stage, by stage code (a stage missing here plays at `volume`). */
+  stageVolumes?: Record<string, number>;
 };
 
 /**

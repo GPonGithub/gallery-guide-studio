@@ -6,6 +6,8 @@ import { currentTeam, teamLabel } from '@/lib/team';
 import { findLocalFolder, isLocalRecord, LocalDir, localDir } from './localFolder';
 import {
   CONTROL_FADE_SECONDS,
+  formatId,
+  isMade,
   kindOf,
   readActionTiming,
   wordsControls,
@@ -244,10 +246,39 @@ export type StoredLibrary = { folderName: string; assets: MediaAsset[]; refreshe
 export async function loadLibrary(scene = currentMediaScene()): Promise<StoredLibrary | null> {
   if (!scene) return null;
   try {
-    return (await run<StoredLibrary | undefined>('media', 'readonly', (s) => s.get(libraryKey(scene)))) ?? null;
+    const library = (await run<StoredLibrary | undefined>('media', 'readonly', (s) => s.get(libraryKey(scene)))) ?? null;
+    const fixed = library && fixDuplicateIds(library);
+    if (fixed) await run('media', 'readwrite', (s) => s.put(fixed, libraryKey(scene)));
+    return fixed ?? library;
   } catch {
     return null;
   }
+}
+
+/**
+ * Two items sharing an ID (2026-12-02: Team ED's Scene 0 had an AI Character and cafeteria.wav both M-034,
+ * after scenes were moved around) — React warns and the list can show or hide the wrong one. Every item after
+ * the first with that ID gets the next free number; a made item (no file) gives way before a file, since a
+ * file's ID is the one TouchDesigner and the sheet know. Null when nothing needed fixing.
+ */
+function fixDuplicateIds(library: StoredLibrary): StoredLibrary | null {
+  const num = (id: string) => Number(/^M-(\d+)$/i.exec(id.trim())?.[1] ?? 0);
+  const taken = new Set<string>();
+  let next = Math.max(0, ...library.assets.map((a) => num(a.id))) + 1;
+  const renamed = new Map<MediaAsset, string>();
+  // Files first, so they keep their IDs.
+  for (const a of [...library.assets.filter((x) => !isMade(x.kind)), ...library.assets.filter((x) => isMade(x.kind))]) {
+    if (!taken.has(a.id)) {
+      taken.add(a.id);
+      continue;
+    }
+    const id = formatId(next++);
+    taken.add(id);
+    renamed.set(a, id);
+    console.warn(`Media library: “${a.name}” shared ${a.id} with another item — it's now ${id}.`);
+  }
+  if (renamed.size === 0) return null;
+  return { ...library, assets: library.assets.map((a) => (renamed.has(a) ? { ...a, id: renamed.get(a)! } : a)) };
 }
 
 const libraryListeners = new Set<(scene: string) => void>();
@@ -434,11 +465,23 @@ export type TimelineBar = {
    * the ☀ button on the bar. Read it with brightnessOf().
    */
   brightness?: number;
+  /**
+   * Its brightness on particular stages, by stage code (0 to 100), for a bar across several stages: set with
+   * the ☀ slider while the marker is on that stage (2026-12-08). A stage not listed takes `brightness`.
+   */
+  brightnessAt?: Record<string, number>;
+  /**
+   * A spotlight bar only: how bright the spotlight's white centre is, 0 to 100. Unset: the style's own
+   * (the circle 100, the ring 0). Set with the ◐ slider on the bar (Centre white); see spotlightCentre.ts.
+   */
+  centre?: number;
 };
 
-/** A bar's brightness, 0 (black) to 1 (as it is). */
-export const brightnessOf = (bar: TimelineBar | undefined): number =>
-  bar?.brightness == null ? 1 : Math.max(0, Math.min(100, bar.brightness)) / 100;
+/** A bar's brightness, 0 (black) to 1 (as it is): on `stage` if it has its own there, else the bar's. */
+export const brightnessOf = (bar: TimelineBar | undefined, stage?: string | null): number => {
+  const v = (stage != null ? bar?.brightnessAt?.[stage] : undefined) ?? bar?.brightness;
+  return v == null ? 1 : Math.max(0, Math.min(100, v)) / 100;
+};
 
 /** A bar's fade in or fade out, unless set otherwise. */
 export const FADE_SECONDS = 1;
@@ -593,6 +636,50 @@ export const currentMediaLinks = () => shared ?? NO_LINKS;
 export const timelineOf = (links: MediaLink[], scene: { sheetId: string; number: string } | null): MediaLink[] =>
   scene ? links.filter((l) => l.sheetId === scene.sheetId && l.sceneNumber === scene.number) : NO_LINKS;
 
+/**
+ * A scene's bars after its stages were replaced (Refresh this scene, Generate): a bar on a stage that's gone
+ * moves to the new stage of the same name, or else to the one at the same place in the scene (2026-12-08:
+ * left on codes the scene no longer had, bars were drawn and played from its first stage to its last, over
+ * the others). `before` and `after` are in timeline order (sortStages). Returns null if nothing moved.
+ */
+export function followStages(
+  links: MediaLink[],
+  scene: { sheetId: string; number: string },
+  before: { code: string; name?: string }[],
+  after: { code: string; name?: string }[],
+): MediaLink[] | null {
+  if (after.length === 0 || before.length === 0) return null;
+  const newCodes = after.map((s) => s.code);
+  const gone = before.filter((s) => !newCodes.includes(s.code));
+  if (gone.length === 0) return null;
+  const nameOf = (n?: string) => (n ?? '').trim().toLowerCase();
+  const moveTo = new Map<string, string>();
+  for (const s of gone) {
+    const i = before.findIndex((b) => b.code === s.code);
+    const sameName = nameOf(s.name) && after.find((a) => nameOf(a.name) === nameOf(s.name) && !before.some((b) => b.code === a.code));
+    const at = before.length > 1 ? Math.round((i / (before.length - 1)) * (after.length - 1)) : 0;
+    moveTo.set(s.code, sameName ? sameName.code : after[Math.max(0, Math.min(after.length - 1, at))].code);
+  }
+  const here = (l: MediaLink) => l.sheetId === scene.sheetId && l.sceneNumber === scene.number;
+  let changed = false;
+  const follow = (b: TimelineBar): TimelineBar => {
+    const from = moveTo.get(b.from) ?? b.from;
+    let to = moveTo.get(b.to) ?? b.to;
+    if (from === b.from && to === b.to) return b;
+    // Still in order: never ending before it starts.
+    const fi = newCodes.indexOf(from);
+    const ti = newCodes.indexOf(to);
+    if (fi >= 0 && ti >= 0 && ti < fi) to = from;
+    changed = true;
+    return { ...b, from, to };
+  };
+  const next = links.map((l) => {
+    if (!here(l) || !l.bar) return l;
+    return { ...l, bar: follow(l.bar), ...(l.copies && { copies: l.copies.map(follow) }) };
+  });
+  return changed ? next : null;
+}
+
 /** Puts a scene's timeline back as it was saved (leaving every other scene's alone). */
 export function restoreTimeline(scene: { sheetId: string; number: string }, timeline: MediaLink[]) {
   if (!mediaLinksLoaded()) return;
@@ -656,6 +743,17 @@ export async function renumberSceneMedia(sheetId: string, from: string, to: stri
   const before = shared;
   const moved = before.map((l) => (l.sheetId === sheetId && l.sceneNumber === from ? { ...l, sceneNumber: to } : l));
   if (moved.some((l, i) => l !== before[i])) setLinks(moved);
+}
+
+/**
+ * A change the app makes to the saved connections by itself (a one-time repair, see staleBarRepair.ts):
+ * once they've been read, saved and shown everywhere. Not an undo step.
+ */
+export async function repairMediaLinks(fix: (links: MediaLink[]) => MediaLink[]): Promise<void> {
+  const saved = await loadMediaLinks();
+  shared ??= saved;
+  const next = fix(shared);
+  if (next !== shared) setLinks(next);
 }
 
 function setLinks(next: MediaLink[]) {
@@ -873,14 +971,34 @@ export function followRewording(
   actions: string[],
 ): MediaLink[] | null {
   const here = (l: MediaLink) => l.sheetId === scene.sheetId && l.sceneNumber === scene.number;
+  // Voice bars have no sheet action: "@voice" must never follow a sheet line (one mentioning "voice"
+  // used to take them over, turning them into ordinary bars with no place in the room, 2026-12-08).
+  // Any taken over that way are put back.
+  const taken = (l: MediaLink) =>
+    here(l) &&
+    !isVoice(l) &&
+    /^VOICE-\d+$/.test(l.assetId) &&
+    barsOf(l).length > 0 &&
+    barsOf(l).every((b) => b.track === VOICE_TRACK);
+  const healed = links.some(taken)
+    ? links.map((l): MediaLink => {
+        if (!taken(l)) return l;
+        const { timing: _t, barsKind: _k, loop: _l, ...rest } = l;
+        void _t;
+        void _k;
+        void _l;
+        return { ...rest, action: VOICE_ACTION };
+      })
+    : null;
+  if (healed) links = healed;
   const lost = [
     ...new Set(
       links
-        .filter((l) => here(l) && isConnected(l) && !isMarker(l) && !actions.includes(l.action))
+        .filter((l) => here(l) && isConnected(l) && !isMarker(l) && !isVoice(l) && !actions.includes(l.action))
         .map((l) => l.action),
     ),
   ];
-  if (lost.length === 0) return null;
+  if (lost.length === 0) return healed;
   const free = actions.filter((a) => !links.some((l) => here(l) && l.action === a));
   const renamed = new Map<string, string>();
   for (const was of lost) {
@@ -892,7 +1010,7 @@ export function followRewording(
     }
     if (best) renamed.set(was, best.action);
   }
-  if (renamed.size === 0) return null;
+  if (renamed.size === 0) return healed;
   return links.map((l) => {
     if (!here(l) || !renamed.has(l.action)) return l;
     const { kind: _wasKind, ...keep } = l.timing ?? {};

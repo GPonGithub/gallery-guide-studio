@@ -45,7 +45,13 @@ const listeners = new Set<() => void>();
 const gains = new Map<BaseAudioContext, GainNode>();
 /** Sound: Off (the top bar's button): everything silent, whatever the level, until it's turned back on. Not remembered. */
 let off = false;
-const output = () => (off ? 0 : level);
+/**
+ * The spotlight bridge is up (spotlight.ts): only Scene 99's sounds are playing, and they play at their own
+ * levels (their bars' sliders), never turned down by the master volume (2026-12-08). Sound: Off still
+ * silences them. Not remembered.
+ */
+let spotlight = false;
+const output = () => (off ? 0 : spotlight ? 1 : level);
 const apply = () => {
   for (const [ctx, g] of gains) g.gain.setTargetAtTime(output(), ctx.currentTime, 0.02);
   for (const l of listeners) l();
@@ -62,6 +68,13 @@ export function onMasterChange(listener: () => void): () => void {
   };
 }
 export const soundOff = () => off;
+
+/** The spotlight bridge's sounds start (true) or have faded out (false): see `spotlight` above. */
+export function setSpotlightLevels(value: boolean) {
+  if (spotlight === value) return;
+  spotlight = value;
+  apply();
+}
 
 export function setSoundOff(value: boolean) {
   off = value;
@@ -108,3 +121,5 @@ const subscribe = (l: () => void) => {
 };
 export const useMasterVolume = () => useSyncExternalStore(subscribe, () => level, () => 1);
 export const useSoundOff = () => useSyncExternalStore(subscribe, () => off, () => false);
+/** Whether the spotlight's sounds are playing at their own levels (the master volume set aside). */
+export const useSpotlightLevels = () => useSyncExternalStore(subscribe, () => spotlight, () => false);

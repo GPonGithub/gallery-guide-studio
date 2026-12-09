@@ -18,12 +18,14 @@ import {
   subscribeMediaLinks,
   type MediaFolder,
 } from './mediaFolder';
-import { clampSoundVolume, playSound, startLoop, stopBridgeSounds, stopSounds, type BridgeSource } from './mediaPlayback';
+import { clampSoundVolume, holdSceneSounds, playSound, startLoop, stopBridgeSounds, stopSounds, type BridgeSource } from './mediaPlayback';
 import { setBridgeShowing, type Shown } from './mediaShow';
 import { areaUvMatrix } from './roomPlacement';
 import { replayMarker } from './markerPlay';
 import { holdSceneLabel } from './sceneLabel';
+import { setSpotlightLevels } from './masterVolume';
 import { isSceneZero, spotlightNumber } from './sceneZero';
+import { centreKey, publishSpotlightCentre } from './spotlightCentre';
 import { tdBridgeOff, tdBridgeOn, tdBridgeUpdate, visualMessage } from './touchDesigner';
 
 /**
@@ -93,11 +95,13 @@ async function sceneZeroMedia(sheetId: string) {
       continue;
     }
     let file: File | null = null;
-    if (!['text', 'color', 'character', 'spotlight'].includes(asset.kind) && folder && canRead)
+    if (!['text', 'color', 'character', 'spotlight', 'disco'].includes(asset.kind) && folder && canRead)
       file = await openMediaFile(folder, asset.path).catch(() => null);
     for (const bar of bars) {
       const area = areaOfTrack(bar.track);
       if (area === null) continue;
+      // The spotlight's white centre, for its page in TouchDesigner (and the drawing).
+      if (asset.kind === 'spotlight') publishSpotlightCentre(centreKey(asset.id, area), bar.centre);
       const url = file ? URL.createObjectURL(file) : '';
       if (url) made.push(url);
       const brightness = brightnessOf(bar);
@@ -132,8 +136,8 @@ async function sceneZeroMedia(sheetId: string) {
 /**
  * Starts Scene 0's sounds not playing yet, eased up from silence — through the app's own sound system
  * (mediaPlayback.ts), so they follow everything the open scene's sounds do: their bars' volume sliders
- * and loop buttons, Spatialized Audio, the Sounds level and dip, master volume and Sound on/off, and
- * TouchDesigner. Ones no longer on Scene 0's timeline are stopped.
+ * and loop buttons, Spatialized Audio, the Sounds level and dip, Sound on/off, and TouchDesigner — but not
+ * the master volume: Scene 99's own levels come first (setSpotlightLevels). Ones no longer on Scene 0's timeline are stopped.
  */
 function startSounds(media: Awaited<ReturnType<typeof sceneZeroMedia>>) {
   for (const id of [...started])
@@ -165,20 +169,38 @@ export async function toggleBridge(sheetId: string | null, onDark?: () => void) 
     started.clear();
     unfollow?.();
     unfollow = null;
+    let back = false;
+    // Never left held: if the room's step back never comes (the bridge hadn't reached TouchDesigner yet),
+    // the scene's sounds are let go once it would have.
+    setTimeout(() => {
+      if (back || on) return;
+      setSpotlightLevels(false);
+      holdSceneSounds(false);
+      void replayMarker({ sounds: true, fade: REVEAL_FADE_IN });
+    }, (REVEAL_FADE_OUT + REVEAL_FADE_IN) * 1000 + 500);
     tdBridgeOff(REVEAL_FADE_OUT, REVEAL_FADE_IN, async () => {
+      back = true;
+      // Pressed on again meanwhile: that press has the room, and the scene's sounds stay held.
+      if (on) return;
+      // Scene 99's sounds have faded out: the open scene's master volume is back, and its sounds may play.
+      setSpotlightLevels(false);
+      holdSceneSounds(false);
       setBridgeShowing(null);
       holdSceneLabel(false);
       letGo(pictureUrls);
       pictureUrls = [];
       // The scene open now puts its marker's stage up again: one opened while Scene 0 was up had its
-      // pictures cleared (scenes empty the room as they open) and may not have put them back.
-      await replayMarker();
+      // pictures cleared (scenes empty the room as they open) and may not have put them back. Its sounds
+      // (held while the spotlight was on) fade in as its pictures do.
+      await replayMarker({ sounds: true, fade: REVEAL_FADE_IN });
     });
     return;
   }
   if (!sheetId) return;
   on = true;
   changed();
+  // From this press, none of the open scene's sounds may start (the ones playing stop once it's dark).
+  holdSceneSounds(true);
   const media = await sceneZeroMedia(sheetId);
   // Pressed again while Scene 0 was being read: that press wins.
   if (!on) return letGo(media.made);
@@ -196,6 +218,8 @@ export async function toggleBridge(sheetId: string | null, onDark?: () => void) 
       if (!on) return;
       dark = true;
       setBridgeShowing(latest ?? media.visuals.map((v) => v.shown));
+      // The open scene's sounds have stopped: Scene 99's play at their own levels, not the master volume's.
+      setSpotlightLevels(true);
       startSounds(latestMedia ?? media);
     },
   );

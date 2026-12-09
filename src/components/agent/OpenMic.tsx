@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { micLog } from '@/lib/agent/micLog';
 
 // Hands-free ("open mic") listening for the goal-agent chat: stays on across
 // turns, sends what was said once the caller has been quiet for the chosen
@@ -83,7 +84,12 @@ function callerTalking(heard: string, agentSaid: string): boolean {
 
 export type OpenMicStatus = 'off' | 'listening' | 'hearing' | 'paused' | 'starting';
 
-export type UtteranceTiming = { lastHeardAt: number; confirmedAt: number | null };
+export type UtteranceTiming = {
+  lastHeardAt: number;
+  confirmedAt: number | null;
+  /** Sent before the pause was over, and why: the listening session ended, or the mic was switched off. */
+  flushed?: string;
+};
 
 export function OpenMic({
   on,
@@ -182,16 +188,53 @@ export function OpenMic({
     silenceTimerRef.current = null;
   };
 
+  /**
+   * Sends what was heard: the pause is over — or, `flushed`, something ended the wait first (the listening
+   * session ended, the mic was switched off). Before 2026-12-03 those dropped the sentence: its words stayed
+   * in the box and never went.
+   */
+  const finishUtterance = (flushed?: string) => {
+    const said = transcriptRef.current.trim();
+    transcriptRef.current = '';
+    if (!said) return;
+    // The agent's own last words, caught as the mic came back: not the caller.
+    if (Date.now() - resumedAtRef.current < ECHO_WINDOW_MS && isEcho(said, latest.current.agentText)) {
+      micLog(`dropped the agent's own words: "${said}"`);
+      return;
+    }
+    const { text: lastText, at } = lastSentRef.current;
+    if (said === lastText && Date.now() - at < DEDUPE_WINDOW_MS) {
+      micLog(`dropped a repeat of what was just sent: "${said}"`);
+      return;
+    }
+    lastSentRef.current = { text: said, at: Date.now() };
+    const timing = timingRef.current;
+    timingRef.current = { lastHeardAt: 0, confirmedAt: null };
+    if (flushed) micLog(`${flushed} before the pause was over — sent what was heard: "${said}"`);
+    latest.current.onUtterance(said, flushed ? { ...timing, flushed } : timing);
+  };
+  /** Words heard and waiting out the pause: sent now (see finishUtterance). Says whether there were any. */
+  const flushPending = (why: string) => {
+    if (!silenceTimerRef.current) return false;
+    clearSilenceTimer();
+    finishUtterance(why);
+    return true;
+  };
+
   useEffect(() => {
     // Diagnostics (the app server's log shows them): why the mic is or isn't listening.
     console.info(`[mic] on=${on} paused=${paused} session=${recognitionRef.current ? 'yes' : 'none'}`);
     if (!on) {
+      flushPending('the open mic was switched off');
       clearSilenceTimer();
       stopSession();
       latest.current.onStatus('off');
       return;
     }
     if (paused) {
+      // The agent is answering (or the call ended): anything still waiting out the pause can't go now.
+      if (silenceTimerRef.current && transcriptRef.current.trim())
+        micLog(`paused (the agent is busy, or the call ended) — dropped words not yet sent: "${transcriptRef.current.trim()}"`);
       clearSilenceTimer();
       stopSession();
       latest.current.onStatus('paused');
@@ -292,26 +335,15 @@ export function OpenMic({
       const waitMs = Math.round(latest.current.pauseSeconds * 1000) + (midPhrase ? MID_PHRASE_GRACE_MS : 0);
       silenceTimerRef.current = setTimeout(() => {
         silenceTimerRef.current = null;
-        const said = transcriptRef.current.trim();
-        transcriptRef.current = '';
         recognition.stop();
-        if (!said) return;
-        // The agent's own last words, caught as the mic came back: not the caller.
-        if (Date.now() - resumedAtRef.current < ECHO_WINDOW_MS && isEcho(said, latest.current.agentText)) {
-          console.info(`[mic] dropped the agent's own words: "${said}"`);
-          return;
-        }
-        const { text: lastText, at } = lastSentRef.current;
-        if (said === lastText && Date.now() - at < DEDUPE_WINDOW_MS) return;
-        lastSentRef.current = { text: said, at: Date.now() };
-        const timing = timingRef.current;
-        timingRef.current = { lastHeardAt: 0, confirmedAt: null };
-        latest.current.onUtterance(said, timing);
+        finishUtterance();
       }, waitMs);
     };
 
     recognition.onerror = (e) => {
+      if (e.error !== 'no-speech' && e.error !== 'aborted') micLog(`Chrome's speech recognition: ${e.error}`);
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        micLog('switched off: the microphone is blocked');
         latest.current.onError('The microphone is blocked — allow it for this page (address bar → site settings) and try again.');
         latest.current.onToggle(false);
       }
@@ -327,11 +359,15 @@ export function OpenMic({
       }
       console.info('[mic] session ended');
       recognitionRef.current = null;
+      // Chrome ends sessions by itself now and then (a network blip, its time limit), and the mic restarts
+      // one as the agent finishes speaking: words still waiting out the pause go now, not lost.
+      flushPending('the listening session ended');
       clearSilenceTimer();
       const lived = Date.now() - startedAtRef.current;
       rapidFailsRef.current = lived < RAPID_FAIL_MS ? rapidFailsRef.current + 1 : 0;
       if (rapidFailsRef.current >= RAPID_FAIL_LIMIT) {
         rapidFailsRef.current = 0;
+        micLog('switched off: the listening session kept stopping straight away (microphone or connection)');
         latest.current.onError('The open mic keeps stopping straight away — check the microphone and your connection, then turn it on again.');
         latest.current.onToggle(false);
         return;
@@ -355,6 +391,8 @@ export function OpenMic({
       recognitionRef.current = null;
       setTimeout(() => setRestartTick((t) => t + 1), RESTART_DELAY_MS);
     }
+    // flushPending only reads refs: the session must not restart because it's a new function each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on, paused, restartTick]);
 
   // Turn everything off when leaving the page.

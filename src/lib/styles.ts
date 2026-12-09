@@ -6,7 +6,7 @@
  * layout) rather than forking these.
  */
 
-const labelText = 'font-label text-[11px] font-normal uppercase tracking-widest';
+export const labelText = 'font-label text-[11px] font-normal uppercase tracking-widest';
 
 export const buttonPrimary =
   `border-2 border-ink bg-ink px-4 py-2 ${labelText} text-paper transition-colors duration-100 ` +

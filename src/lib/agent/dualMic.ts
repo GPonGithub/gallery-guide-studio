@@ -32,6 +32,8 @@ export type DualMicSettings = {
    * than this is someone near the wearer, not the wearer — dropped. Works with one mic in use or both.
    */
   minDb: { left: number; right: number };
+  /** Whether the minimums above are used at all (2026-12-02: off to begin with — a working mic was read as too quiet). */
+  ignoreQuiet: boolean;
 };
 
 const KEY = 'gallery-guide-dual-mic';
@@ -50,6 +52,7 @@ const DEFAULTS: DualMicSettings = {
   musicFilter: true,
   balanceDb: DEFAULT_BALANCE_DB,
   minDb: DEFAULT_MIN,
+  ignoreQuiet: false,
 };
 /** The DJI Mic's receiver, as macOS names it — chosen by itself when no input has been picked. */
 export const DJI_INPUT = /wireless\s*mic\s*rx|dji/i;
@@ -407,7 +410,9 @@ function measure(from: number, to: number): { side: Side; balance: number; peak:
 }
 
 /** Whether a sound measured on `side` at `peak` dBFS reaches that mic's minimum loudness. */
-const loudEnough = (side: Side, peak: number) => peak >= dualMicSettings().minDb[side];
+/** Quieter than this (dBFS) is no signal at all — the meters weren't hearing the input. */
+const SILENT_DB = -120;
+const loudEnough = (side: Side, peak: number) => !dualMicSettings().ignoreQuiet || peak >= dualMicSettings().minDb[side];
 
 /**
  * Whether the sound between `from` and `to` was a person at a clip-on mic or the room (music from the
@@ -418,7 +423,9 @@ const loudEnough = (side: Side, peak: number) => peak >= dualMicSettings().minDb
 export function personOrRoom(from: number, to: number, balanceDb: number): { person: boolean; side: Side; balance: number; peak: number } | null {
   if (live.state !== 'on') return null;
   const m = measure(from, to);
-  if (!m) return null;
+  // Dead silence on both sides (−180 dB): the meters heard nothing while speech recognition heard words,
+  // so the levels say nothing about who or what it was — don't call it music.
+  if (!m || m.peak <= SILENT_DB) return null;
   return { person: m.balance >= balanceDb && loudEnough(m.side, m.peak), ...m };
 }
 

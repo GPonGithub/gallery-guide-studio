@@ -1,5 +1,8 @@
 'use client';
 
+import { centreKey } from '@/lib/agent/spotlightCentre';
+import { DiscoCell, DiscoPreview } from './DiscoPulse';
+import { studioDiscoFeed } from '@/lib/agent/disco';
 import { useHighlightedArea } from '@/lib/agent/areaHighlight';
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import {
@@ -384,6 +387,8 @@ function usePlacedFile(sceneKey: string | null, assetId: string | null) {
 /** A picture, video, colour or text drawn at its placement (centre, size, turn) — stretched to it. */
 function PlacedPicture({
   kind,
+  assetId,
+  area,
   url,
   value,
   place,
@@ -393,6 +398,9 @@ function PlacedPicture({
   onVideoError,
 }: {
   kind: MediaAsset['kind'];
+  /** The item (a spotlight follows its centre's brightness by it, in `area` — centreKey). */
+  assetId?: string;
+  area?: number;
   url: string;
   value?: string;
   place: Placement;
@@ -420,7 +428,8 @@ function PlacedPicture({
           <AiCharacter value={value} />
         </div>
       );
-    else if (kind === 'spotlight') html = <SpotlightCircle ring={isRingSpotlight(value)} />;
+    else if (kind === 'spotlight') html = <SpotlightCircle ring={isRingSpotlight(value)} id={assetId && centreKey(assetId, area)} />;
+    else if (kind === 'disco') html = <DiscoPreview value={value} />;
     else if (kind === 'text') html = <div style={{ ...textStyle(place.w, place.h), background: '#000' }}>{value}</div>;
     // eslint-disable-next-line @next/next/no-img-element -- a local object URL, drawn in perspective
     else if (kind === 'image' && url) html = <img src={url} alt="" style={{ ...fill, objectFit: 'fill' }} />;
@@ -463,10 +472,16 @@ function PlacedPicture({
         </div>
       </foreignObject>
     );
+  else if (kind === 'disco')
+    body = (
+      <foreignObject {...at}>
+        <DiscoPreview value={value} />
+      </foreignObject>
+    );
   else if (kind === 'spotlight')
     body = (
       <foreignObject {...at}>
-        <SpotlightCircle ring={isRingSpotlight(value)} />
+        <SpotlightCircle ring={isRingSpotlight(value)} id={assetId && centreKey(assetId, area)} />
       </foreignObject>
     );
   else if (kind === 'text')
@@ -909,6 +924,8 @@ function ProjectionDiagram({
             {/* The whole picture, faint — then at full strength inside each area it's on. */}
             <PlacedPicture
               kind={placed.asset.kind}
+              assetId={placed.asset.id}
+              area={[...onAreas][0]}
               url={placed.url}
               value={placed.asset.value}
               place={place}
@@ -916,6 +933,8 @@ function ProjectionDiagram({
             />
             <PlacedPicture
               kind={placed.asset.kind}
+              assetId={placed.asset.id}
+              area={[...onAreas][0]}
               url={placed.url}
               value={placed.asset.value}
               place={place}
@@ -1080,6 +1099,8 @@ function PlacedShown({ shown, mask }: { shown: Shown; mask: string }) {
       <title>{`${shown.assetId} ${shown.name} — ${shown.action}`}</title>
       <PlacedPicture
         kind={fallBack ? 'image' : shown.kind}
+        assetId={shown.assetId}
+        area={shown.area}
         url={fallBack ? (shown.still ?? '') : shown.url}
         value={shown.value}
         place={shown.place!}
@@ -1117,7 +1138,18 @@ function AreaMedia({ shape, shown }: { shape: ProjectionShape; shown: Shown }) {
       <g>
         {title}
         <foreignObject {...box} clipPath={clip}>
-          <SpotlightCircle ring={isRingSpotlight(shown.value)} />
+          <SpotlightCircle ring={isRingSpotlight(shown.value)} id={centreKey(shown.assetId, shown.area)} />
+        </foreignObject>
+      </g>
+    );
+  }
+  // Disco: the area pulsing as the room's does, with the music playing here (disco.ts).
+  if (shown.kind === 'disco') {
+    return (
+      <g>
+        {title}
+        <foreignObject {...box} clipPath={clip}>
+          <DiscoCell area={shape.area} value={shown.value} feed={studioDiscoFeed} />
         </foreignObject>
       </g>
     );

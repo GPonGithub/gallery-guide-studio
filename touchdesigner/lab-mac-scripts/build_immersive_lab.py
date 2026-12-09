@@ -113,7 +113,43 @@ def full_path(msg):
         # A student team's scene folder: STUDENT_WORK/<team>/<folder> (e.g. Team AE/Waiting Room_01).
         for found in student_files(folder, path, msg.get('team') or ''):
             return found
+        # Anywhere else: the folder the scene is linked to, found by its name (beside the Media Folder,
+        # or elsewhere in Documents - 2026-12-08: Scene 3's "TUI Class Posters").
+        where = linked_folder(folder)
+        if where and os.path.isfile(os.path.join(where, path)):
+            return os.path.join(where, path)
     return os.path.join(root, path)
+
+
+# Folders found by name: {name: path}, and when a name was last looked for and not found.
+FOLDERS_FOUND = {}
+FOLDERS_MISSED = {}
+
+
+def linked_folder(folder):
+    """A scene's media folder found by its name (the browser can't tell where the chosen folder is): beside
+    the Media Folder first, then anywhere in Documents (a few levels down). Remembered once found."""
+    name = os.path.basename(folder.rstrip('/'))
+    if not name:
+        return ''
+    known = FOLDERS_FOUND.get(name)
+    if known and os.path.isdir(known):
+        return known
+    if time.time() - FOLDERS_MISSED.get(name, 0) < 30:
+        return ''
+    root = media_root().rstrip('/')
+    tops = [(os.path.dirname(root), 3), (os.path.expanduser('~/Documents'), 5)]
+    for top, depth in tops:
+        for here, dirs, files in os.walk(top):
+            if here[len(top):].count(os.sep) >= depth:
+                dirs[:] = []
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in ('node_modules', 'Library')
+                             and not d.endswith(('.app', '.toe.dir')))
+            if name in dirs:
+                FOLDERS_FOUND[name] = os.path.join(here, name)
+                return FOLDERS_FOUND[name]
+    FOLDERS_MISSED[name] = time.time()
+    return ''
 
 
 # The students' work, beside the Media Folder: one folder per team, each holding that team's scene folders.
